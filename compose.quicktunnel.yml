@@ -1,0 +1,13 @@
+services:
+  tally-hubspot:
+    ports: !override
+      - "127.0.0.1:8000:8000"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: tally-hubspot-quicktunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://tally-hubspot:8000
+    depends_on:
+      tally-hubspot:
+        condition: service_healthy

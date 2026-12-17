@@ -137,6 +137,21 @@ curl http://localhost:8000/health
 
 ## 11. Docker Deployment
 
+### Guided VPS Installer (Recommended for Custom VPS)
+
+For a fresh VPS with Docker and Docker Compose v2, run the guided installer:
+
+```bash
+./scripts/install.sh
+```
+
+It walks you through:
+- Choosing built-in automatic HTTPS via Caddy ([compose.vps.yml](compose.vps.yml)), a Cloudflare Named Tunnel ([compose.tunnel.yml](compose.tunnel.yml)), an automated Cloudflare Quick Tunnel ([compose.quicktunnel.yml](compose.quicktunnel.yml)), or an existing reverse proxy.
+- Entering and verifying your `HUBSPOT_ACCESS_TOKEN` and `TALLY_SIGNING_SECRET` into `.env` (`chmod 600`).
+- Building, starting, and verifying `/health`, then printing the exact `/webhooks/tally` URL to paste into Tally.
+
+### Manual Docker Compose
+
 ```bash
 cp .env.example .env
 # Edit .env with your credentials

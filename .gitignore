@@ -1,4 +1,6 @@
 .env
+.env.bak*
+Caddyfile
 .venv/
 __pycache__/
 *.py[cod]
