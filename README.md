@@ -154,12 +154,14 @@ python -m app.replay
 
 ### One-Click Deploy on Railway
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/github/psdojo/tally-hubspot-fastapi?envs=HUBSPOT_ACCESS_TOKEN,TALLY_SIGNING_SECRET)
+Railway's one-click **Deploy on Railway** button uses a published Railway Template ID (`https://railway.com/new/template/<TEMPLATE_ID>`). Until you publish a template in Railway, users can deploy directly from GitHub:
 
-1. Click **Deploy on Railway** above (uses [railway.toml](railway.toml) and [Dockerfile](Dockerfile)).
-2. Enter your `HUBSPOT_ACCESS_TOKEN` and `TALLY_SIGNING_SECRET` when prompted.
+1. Open [railway.com/new](https://railway.com/new) → **Deploy from GitHub repo** → select `psdojo/tally-hubspot-fastapi` (Railway automatically reads [railway.toml](railway.toml) and [Dockerfile](Dockerfile)).
+2. Add `HUBSPOT_ACCESS_TOKEN` and `TALLY_SIGNING_SECRET` under **Variables**.
 3. Under **Settings → Networking**, generate a public domain and set your Tally webhook endpoint to `https://<your-domain>.up.railway.app/webhooks/tally`.
 4. *(Optional)* Attach a Railway Volume mounted at `/app/data` if you want SQLite deduplication and failed-event storage to persist across redeploys.
+
+*(To add a one-click button later: create a template in Railway from this repo, then embed `[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/<TEMPLATE_ID>)`.)*
 
 ### One-Click Deploy on Render
 
