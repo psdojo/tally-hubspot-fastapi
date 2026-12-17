@@ -152,6 +152,15 @@ To replay any failed submissions stored in SQLite:
 python -m app.replay
 ```
 
+### One-Click Deploy on Railway
+
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/github/psdojo/tally-hubspot-fastapi?envs=HUBSPOT_ACCESS_TOKEN,TALLY_SIGNING_SECRET)
+
+1. Click **Deploy on Railway** above (uses [railway.toml](railway.toml) and [Dockerfile](Dockerfile)).
+2. Enter your `HUBSPOT_ACCESS_TOKEN` and `TALLY_SIGNING_SECRET` when prompted.
+3. Under **Settings → Networking**, generate a public domain and set your Tally webhook endpoint to `https://<your-domain>.up.railway.app/webhooks/tally`.
+4. *(Optional)* Attach a Railway Volume mounted at `/app/data` if you want SQLite deduplication and failed-event storage to persist across redeploys.
+
 ### One-Click Deploy on Render
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/psdojo/tally-hubspot-fastapi)
