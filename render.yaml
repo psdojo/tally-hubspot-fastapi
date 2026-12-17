@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: tally-hubspot-integration
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: HUBSPOT_ACCESS_TOKEN
+        sync: false
+      - key: TALLY_SIGNING_SECRET
+        sync: false
+      - key: TALLY_REQUIRE_SIGNATURE
+        value: "true"
+      - key: DATABASE_PATH
+        value: /app/data/events.db
+      - key: LOG_LEVEL
+        value: INFO
