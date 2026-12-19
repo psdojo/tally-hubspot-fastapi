@@ -3,7 +3,7 @@ services:
     name: tally-hubspot-integration
     runtime: docker
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /health
+    healthCheckPath: /ready
     envVars:
       - key: PORT
         value: "8000"

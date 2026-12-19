@@ -1,102 +1,214 @@
 # Tally → HubSpot Integration (FastAPI)
 
-A clean, self-hostable **Tally.so → HubSpot** reference integration built with Python and FastAPI. It receives Tally `FORM_RESPONSE` webhooks and creates or updates HubSpot CRM contacts without relying on Zapier, Make, or other third-party automation platforms.
+[![CI](https://github.com/psdojo/tally-hubspot-fastapi/actions/workflows/ci.yml/badge.svg)](https://github.com/psdojo/tally-hubspot-fastapi/actions/workflows/ci.yml)
+
+A clean, self-hostable **Tally.so → HubSpot** integration built with Python and FastAPI. It receives Tally `FORM_RESPONSE` webhooks and creates or updates HubSpot CRM contacts without Zapier, Make, or another automation platform.
+
+The service supports **multiple Tally forms** in one deployment. Out of the box every form uses the built-in Lead Generation template; each form can optionally override field mapping, required fields, and static HubSpot properties via `FORM_CONFIGS` keyed by `formId`.
 
 ---
 
-## 1. Project Overview & Business Use Case
+## 1. Overview
 
-Teams using [Tally.so](https://tally.so) for lead capture, onboarding, or support forms often want submissions synced directly to HubSpot CRM Contacts. This repository provides a lightweight, transparent webhook service that:
-- Verifies incoming Tally webhooks using HMAC-SHA256 signatures.
-- Maps configurable Tally form fields to HubSpot contact properties.
-- Searches HubSpot by email and either updates the existing contact or creates a new one.
-- Deduplicates repeated webhook deliveries and persists failed submissions for recovery.
+Teams use [Tally.so](https://tally.so) for lead capture, onboarding, and support forms. This service:
+
+- Verifies incoming Tally webhooks with HMAC-SHA256 signatures.
+- Routes each submission to a per-form configuration using `data.formId`.
+- Maps Tally field labels or keys to HubSpot contact properties.
+- Validates per-form required fields before calling HubSpot.
+- Searches HubSpot by email, then updates the existing contact or creates a new one.
+- Deduplicates repeated webhook deliveries and records failed attempts for inspection.
 
 ---
 
-## 2. Architecture Diagram
+## 2. Architecture
 
 ```text
-Tally Form Submission
+Tally form submission
         │
         ▼ (HTTPS POST + Tally-Signature)
-FastAPI Receiver (/webhooks/tally)
+FastAPI receiver (/webhooks/tally)
         │
-        ├─► HMAC-SHA256 Signature Check (raw body)
-        ├─► Payload Validation & Field Mapping
-        ├─► SQLite Idempotency Store (eventId)
+        ├─► HMAC-SHA256 signature check (raw body)
+        ├─► Payload validation
+        ├─► explicit FormConfig lookup or default Lead Generation template
+        ├─► Field mapping + required-field validation ──► 400 if incomplete
+        ├─► SQLite idempotency claim (eventId)
         │
-        ▼ (CRM Contacts v3 API)
+        ▼ (hard 8s budget, below Tally's 10s timeout)
 HubSpot Contacts API
   ├── POST /crm/v3/objects/contacts/search (by email)
   ├── PATCH /crm/v3/objects/contacts/{id}  (if found)
   └── POST /crm/v3/objects/contacts        (if new)
 ```
 
----
-
-## 3. Features
-
-- **Webhook signature verification**: Validates `Tally-Signature` (HMAC-SHA256, Base64) against raw request bytes.
-- **Configurable field mapping**: Map Tally field labels (case-insensitive) or field keys to HubSpot contact properties via `FIELD_MAPPING`.
-- **Safe field-type normalization**: Handles text, email, phone, numbers, booleans, and option-based fields (`CHECKBOXES`, `MULTIPLE_CHOICE`, `DROPDOWN`).
-- **HubSpot CRM v3 upsert**: Searches by email, updates existing contacts, or creates new ones.
-- **Bounded retries**: Handles HubSpot `429` rate limits (respecting `Retry-After`) and `5xx`/network errors within Tally's 10-second webhook timeout.
-- **Idempotency & recovery**: SQLite store tracks `eventId` to ignore duplicate deliveries and records failed events for replay via `python -m app.replay`.
-- **PII-safe structured logging**: JSON logs exclude customer names, emails, phones, and raw payloads.
+Processing is synchronous so Tally receives a truthful `200` only after HubSpot succeeds. If HubSpot is unavailable, the service returns a non-2xx response and Tally retries the delivery.
 
 ---
 
-## 4. Prerequisites
+## 3. Design decisions
 
-- Python 3.13+ (or Docker / Docker Compose)
-- A [Tally.so](https://tally.so) account with a published form
-- A [HubSpot](https://developers.hubspot.com) account (or Developer Test Account) with a Private App / Service Key having `crm.objects.contacts.read` and `crm.objects.contacts.write` scopes
-- A public HTTPS endpoint for local testing (e.g., Cloudflare Quick Tunnel, ngrok, or a reverse proxy)
+- **Default Lead Generation template.** Every valid `FORM_RESPONSE` is synced with `LEAD_GEN_TEMPLATE`, so setup needs only HubSpot and Tally credentials. No `formId` configuration or code edit is required.
+- **Optional per-form overrides.** `FORM_CONFIGS` in `app/tally.py` can override the default for a specific `formId` when you add another template later.
+- **Per-form required fields.** A lead-generation form can require `company` while a simple contact form only requires `email`.
+- **Synchronous with a hard deadline.** A single `WEBHOOK_TIMEOUT_SECONDS` budget (default `8.0`) caps the whole HubSpot upsert, so retries can never push the response past Tally's 10-second window.
+- **Idempotent by `eventId`.** Duplicate deliveries return the original result without calling HubSpot again.
+- **No replay CLI.** Failed events are recorded for inspection, but raw payloads are not stored. Tally's retries are the recovery path; a replay CLI would duplicate PII and add operational complexity.
+- **Non-destructive updates.** Only mapped, non-empty fields are sent to HubSpot, so existing CRM data is not overwritten with blanks.
+- **PII-minimal storage and logs.** Logs omit customer values. The SQLite store keeps event IDs, status, attempt counts, and error messages only.
 
 ---
 
-## 5. Tally Form Setup
+## 4. Features
+
+- **Multi-form routing** by Tally `formId`, with independent mappings, required fields, and static properties.
+- **Webhook signature verification** using `Tally-Signature` (HMAC-SHA256, Base64) over raw request bytes.
+- **Safe field normalization** for text, email, phone, numbers, booleans, and option-based fields (`CHECKBOXES`, `MULTIPLE_CHOICE`, `DROPDOWN`).
+- **HubSpot CRM v3 upsert** by email: update existing contacts or create new ones.
+- **Bounded retries** for `429` rate limits (respecting `Retry-After`), `5xx`, and network errors.
+- **Hard total deadline** so the webhook stays within Tally's response window.
+- **SQLite idempotency** and failed-event tracking with WAL mode.
+- **Health and readiness probes** at `/health` and `/ready`.
+- **Structured JSON logs** that exclude names, emails, phone numbers, and raw payloads.
+
+---
+
+## 5. Prerequisites
+
+- Python 3.12+ (3.13 is used by the Docker image), or Docker / Docker Compose.
+- A [Tally.so](https://tally.so) account with a published form.
+- A [HubSpot](https://developers.hubspot.com) account or Developer Test Account with a Private App / Service Key that has:
+  - `crm.objects.contacts.read`
+  - `crm.objects.contacts.write`
+- A public HTTPS endpoint for local testing (Cloudflare Tunnel, ngrok, or a reverse proxy).
+
+---
+
+## 6. Local installation
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+# Edit .env with your HubSpot token and Tally signing secret
+
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+Verify both probes:
+
+```bash
+curl http://localhost:8000/health   # {"status":"ok"}
+curl http://localhost:8000/ready    # {"status":"ready"} once credentials and a form are configured
+```
+
+`/health` is a liveness probe. `/ready` returns `503` until the HubSpot token, required Tally secret, a usable form template, and SQLite store are usable.
+
+---
+
+## 7. Tally form setup
 
 1. Create or open a form in Tally.
-2. Add an **Email** field (required for contact matching in HubSpot).
-3. Add any additional fields you want synced (by default: `First Name`, `Last Name`, `Company`, `Phone`).
+2. Add an **Email** field. Email is always required because HubSpot contact upserts are matched by email.
+3. Add any other fields you want to sync (for the lead-generation example: First Name, Last Name, Company, Phone).
 4. Publish the form.
 
----
-
-## 6. Tally Webhook Configuration
+### Tally webhook configuration
 
 1. In your Tally form, open **Integrations → Webhooks**.
 2. Set the **Endpoint URL** to `https://<your-domain>/webhooks/tally`.
-3. Enable **Signing secret** and copy the generated secret into `TALLY_SIGNING_SECRET` in `.env`.
-4. Save and test with a real submission.
+3. Enable **Signing secret** and copy the generated secret into `TALLY_SIGNING_SECRET`.
+4. Save and submit a test response.
 
 Reference: [Tally Webhooks Documentation](https://tally.so/help/webhooks)
 
 ---
 
-## 7. HubSpot Developer Test Account Setup
+## 8. HubSpot setup
 
-1. Sign in to your HubSpot Developer account.
-2. Create a **Developer Test Account** for safe integration testing.
-3. Verify you can view **CRM → Contacts** in that test portal.
-
----
-
-## 8. HubSpot Service Key Configuration
-
-1. In your HubSpot portal, go to **Settings → Integrations → Legacy Apps / Private Apps** (or Developer Service Keys).
-2. Create an app/key with scopes:
-   - `crm.objects.contacts.read`
-   - `crm.objects.contacts.write`
-3. Copy the access token (`pat-...`) into `HUBSPOT_ACCESS_TOKEN` in `.env`.
+1. Sign in to your HubSpot Developer account and create a **Developer Test Account** for safe testing.
+2. In your portal, create a Private App / Service Key with the contact read and write scopes listed above.
+3. Copy the access token (`pat-...`) into `HUBSPOT_ACCESS_TOKEN`.
+4. Confirm the HubSpot contact properties you map to already exist. The default lead-generation properties (`firstname`, `lastname`, `email`, `company`, `phone`) are standard.
 
 Reference: [HubSpot CRM Contacts v3 Guide](https://developers.hubspot.com/docs/api-reference/crm-contacts-v3/guide)
 
 ---
 
-## 9. Environment Variables
+## 9. Lead Generation template and per-form configuration
+
+The service ships with one active template: **Lead Generation** (`LEAD_GEN_TEMPLATE` in [`app/tally.py`](app/tally.py)). Every valid webhook, regardless of `formId`, is synced with it by default:
+
+- maps `First Name`, `Last Name`, `Email`, `Company`, `Phone`, `Message` to HubSpot contact properties
+- requires `email`
+- sets `lifecyclestage` to `lead`
+- allows any extra fields to be ignored
+
+Setup requires only `HUBSPOT_ACCESS_TOKEN` and `TALLY_SIGNING_SECRET`; no `formId` or code edit is needed.
+
+### Adding another form or overriding a mapping
+
+`FORM_CONFIGS` is an optional per-`formId` registry for future templates. An explicit entry overrides the default template for that form:
+
+```python
+from app.tally import FormConfig
+
+FORM_CONFIGS = {
+    "YOUR_TALLY_FORM_ID": FormConfig(
+        name="Support Request",
+        field_mapping={
+            "Email": "email",
+            "Full Name": "firstname",
+            "Company": "company",
+            "Message": "message",
+        },
+        required_fields=("email", "company"),
+        static_properties={"lifecyclestage": "lead"},
+    ),
+}
+```
+
+Each `FormConfig` defines:
+
+- `name`: a human-readable label used in logs.
+- `field_mapping`: Tally field `label` or `key` → HubSpot contact property. Matching is case-insensitive.
+- `required_fields`: HubSpot property names that must be present after mapping. `email` is always required automatically.
+- `static_properties` (optional): HubSpot properties always sent with every upsert, such as lifecycle stage. Mapped form values take precedence.
+
+> `FIELD_MAPPING` from earlier versions is no longer read. Move that mapping into a `FormConfig` keyed by `data.formId`.
+
+---
+
+## 10. Lead Generation walkthrough
+
+This is the end-to-end path for a typical lead-capture form.
+
+1. **Create the Tally form** with these fields:
+   - First Name (short text)
+   - Last Name (short text)
+   - Email (email, required)
+   - Company (short text)
+   - Phone (phone)
+2. **Create the HubSpot private app** with `crm.objects.contacts.read` and `crm.objects.contacts.write`.
+3. **Configure the service** in `.env`:
+   ```env
+   HUBSPOT_ACCESS_TOKEN=pat-...
+   TALLY_SIGNING_SECRET=...
+   TALLY_REQUIRE_SIGNATURE=true
+   ```
+4. **No `formId` step.** The webhook payload already includes `formId`, and every form uses the built-in Lead Generation template by default.
+5. **Start the service** and confirm `/ready` returns `200`.
+6. **Add the webhook** in Tally with the signing secret enabled.
+7. **Submit a test response** and verify:
+   - The service returns `200`.
+   - A contact appears in HubSpot with the mapped properties and `lifecyclestage=lead`.
+   - Submitting the same response again does not create a duplicate contact.
+8. **Check failure handling**: temporarily use an invalid HubSpot token. The service should return `502`, record the failed event, and accept a later retry after the token is fixed.
+
+---
+
+## 11. Environment variables
 
 Copy `.env.example` to `.env` and configure:
 
@@ -104,51 +216,59 @@ Copy `.env.example` to `.env` and configure:
 | --- | --- | --- | --- |
 | `HUBSPOT_ACCESS_TOKEN` | Yes | `""` | HubSpot Private App / Service Key token |
 | `HUBSPOT_BASE_URL` | No | `https://api.hubapi.com` | HubSpot API base URL |
-| `TALLY_SIGNING_SECRET` | Yes (when signature required) | `""` | Tally webhook signing secret |
+| `TALLY_SIGNING_SECRET` | Yes when signatures are required | `""` | Tally webhook signing secret |
 | `TALLY_REQUIRE_SIGNATURE` | No | `true` | Enforce `Tally-Signature` verification |
-| `FIELD_MAPPING` | No | 5-field default | JSON object mapping Tally label/key → HubSpot property |
-| `DATABASE_PATH` | No | `data/events.db` | SQLite path for idempotency and failed events |
+| `DATABASE_PATH` | No | `data/events.db` | SQLite path for idempotency and failure tracking |
 | `HUBSPOT_TIMEOUT_SECONDS` | No | `4.0` | Per-request timeout for HubSpot HTTP calls |
-| `HUBSPOT_MAX_RETRIES` | No | `2` | Max retries on `429` / `5xx` / network errors |
+| `HUBSPOT_MAX_RETRIES` | No | `2` | Max retries per request on `429` / `5xx` / network errors |
 | `HUBSPOT_RETRY_BASE_DELAY` | No | `0.5` | Base backoff delay in seconds |
+| `WEBHOOK_TIMEOUT_SECONDS` | No | `8.0` | Hard budget for the whole HubSpot upsert; keep below Tally's 10s timeout |
 | `LOG_LEVEL` | No | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 
----
-
-## 10. Local Installation
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-# Edit .env with your credentials
-
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-
-Verify health:
-
-```bash
-curl http://localhost:8000/health
-```
+Form mappings and required fields are configured in `app/tally.py`; the built-in Lead Generation template is active by default.
 
 ---
 
-## 11. Docker Deployment
+## 12. Health and readiness
 
-### Guided VPS Installer (Recommended for Custom VPS)
+| Endpoint | Purpose | Behavior |
+| --- | --- | --- |
+| `GET /health` | Liveness | Always returns `{"status": "ok"}` when the process is up. |
+| `GET /ready` | Readiness | Returns `200 {"status": "ready"}` only when the HubSpot token, required Tally secret, a usable form template, and SQLite store are usable. Otherwise returns `503` with the failed check names. |
 
-For a fresh VPS with Docker and Docker Compose v2, run the guided installer:
+Docker Compose, Railway, and Render use `/ready` so a deployment with missing credentials is marked unhealthy instead of silently accepting webhooks.
+
+---
+
+## 13. Deployment
+
+### Guided VPS installer (recommended for a custom VPS)
+
+For a fresh VPS with Docker and Docker Compose v2:
 
 ```bash
 ./scripts/install.sh
 ```
 
-It walks you through:
-- Choosing built-in automatic HTTPS via Caddy ([compose.vps.yml](compose.vps.yml)), a Cloudflare Named Tunnel ([compose.tunnel.yml](compose.tunnel.yml)), an automated Cloudflare Quick Tunnel ([compose.quicktunnel.yml](compose.quicktunnel.yml)), or an existing reverse proxy.
-- Entering and verifying your `HUBSPOT_ACCESS_TOKEN` and `TALLY_SIGNING_SECRET` into `.env` (`chmod 600`).
-- Building, starting, and verifying `/health`, then printing the exact `/webhooks/tally` URL to paste into Tally.
+It prompts only for missing values — existing `.env` tokens and `HUBSPOT_ACCESS_TOKEN` / `TALLY_SIGNING_SECRET` env vars are reused, so it also works non-interactively. Then it:
+
+- writes `.env` (`chmod 600`) and `Caddyfile`
+- starts the stack with Caddy automatic HTTPS (`compose.vps.yml`)
+- waits for `/ready` and prints your `https://<domain>/webhooks/tally` URL
+
+Point your domain's DNS A record at the VPS and allow ports 80/443 before running.
+
+### Cloudflare Tunnel (optional overrides)
+
+- **Permanent URL (Named Tunnel):** Add `CLOUDFLARE_TUNNEL_TOKEN=...` to `.env`, route your hostname to `http://tally-hubspot:8000` in Cloudflare Zero Trust, and run:
+  ```bash
+  docker compose -f compose.yml -f compose.tunnel.yml up -d --build
+  ```
+- **Temporary testing only (Quick Tunnel, no domain needed):** Generates an ephemeral `*.trycloudflare.com` URL (not for production, because the URL changes on container restart):
+  ```bash
+  docker compose -f compose.yml -f compose.quicktunnel.yml up -d --build
+  docker compose -f compose.yml -f compose.quicktunnel.yml logs -f cloudflared
+  ```
 
 ### Manual Docker Compose
 
@@ -159,38 +279,30 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-The SQLite database is persisted in `./data` via the mounted `/app/data` volume.
+The SQLite database is persisted in `./data` via the mounted `/app/data` volume. The Compose health check calls `/ready`.
 
-To replay any failed submissions stored in SQLite:
+### One-click deploy on Railway
 
-```bash
-python -m app.replay
-```
+Railway's one-click **Deploy on Railway** button uses a published Railway Template ID (`https://railway.com/new/template/<TEMPLATE_ID>`). Until you publish a template, deploy directly from GitHub:
 
-### One-Click Deploy on Railway
-
-Railway's one-click **Deploy on Railway** button uses a published Railway Template ID (`https://railway.com/new/template/<TEMPLATE_ID>`). Until you publish a template in Railway, users can deploy directly from GitHub:
-
-1. Open [railway.com/new](https://railway.com/new) → **Deploy from GitHub repo** → select `psdojo/tally-hubspot-fastapi` (Railway automatically reads [railway.toml](railway.toml) and [Dockerfile](Dockerfile)).
+1. Open [railway.com/new](https://railway.com/new) → **Deploy from GitHub repo** → select `psdojo/tally-hubspot-fastapi` (Railway reads [railway.toml](railway.toml) and [Dockerfile](Dockerfile)).
 2. Add `HUBSPOT_ACCESS_TOKEN` and `TALLY_SIGNING_SECRET` under **Variables**.
 3. Under **Settings → Networking**, generate a public domain and set your Tally webhook endpoint to `https://<your-domain>.up.railway.app/webhooks/tally`.
-4. *(Optional)* Attach a Railway Volume mounted at `/app/data` if you want SQLite deduplication and failed-event storage to persist across redeploys.
+4. *(Optional)* Attach a Railway Volume mounted at `/app/data` to persist SQLite deduplication and failure records across redeploys.
 
-*(To add a one-click button later: create a template in Railway from this repo, then embed `[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/<TEMPLATE_ID>)`.)*
-
-### One-Click Deploy on Render
+### One-click deploy on Render
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/psdojo/tally-hubspot-fastapi)
 
 1. Click **Deploy to Render** above (uses [render.yaml](render.yaml)).
 2. Paste your `HUBSPOT_ACCESS_TOKEN` and `TALLY_SIGNING_SECRET` when prompted.
-3. Once deployed, copy the generated `https://<your-service>.onrender.com` URL and set your Tally webhook endpoint to `https://<your-service>.onrender.com/webhooks/tally`.
+3. Once deployed, set your Tally webhook endpoint to `https://<your-service>.onrender.com/webhooks/tally`.
 
-*(Note: Render's free web service tier uses an ephemeral filesystem and spins down on inactivity; for persistent SQLite storage across redeploys, attach a Render Disk at `/app/data` on a paid tier.)*
+> Render's free web service tier uses an ephemeral filesystem and spins down on inactivity. For persistent SQLite storage across redeploys, attach a Render Disk at `/app/data` on a paid tier.
 
 ---
 
-## 12. Testing Instructions
+## 14. Testing and CI
 
 Install dev dependencies and run the mocked test suite (no live Tally or HubSpot credentials required):
 
@@ -199,9 +311,21 @@ pip install -r requirements-dev.txt
 pytest -v
 ```
 
+The suite covers:
+
+- Signature verification and malformed payload rejection.
+- Multi-form routing, unknown/missing `formId` rejection, and per-form required fields.
+- Duplicate and concurrent deliveries.
+- HubSpot `401`, `400`, `429` (with `Retry-After`), `5xx`, and network-error handling.
+- Hard webhook timeout behavior.
+- SQLite idempotency, failure persistence, and retry-after-failure.
+- Readiness checks.
+
+GitHub Actions runs the suite on Python 3.12 and 3.13, validates the Compose configuration, and builds the Docker image. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
 ---
 
-## 13. Example Webhook Payload
+## 15. Example webhook payload
 
 ```json
 {
@@ -212,7 +336,7 @@ pytest -v
     "responseId": "sub_01J...",
     "submissionId": "sub_01J...",
     "formId": "form_123",
-    "formName": "Contact Us",
+    "formName": "Lead Generation",
     "fields": [
       { "key": "question_1", "label": "First Name", "type": "INPUT_TEXT", "value": "Ada" },
       { "key": "question_2", "label": "Last Name", "type": "INPUT_TEXT", "value": "Lovelace" },
@@ -226,59 +350,112 @@ pytest -v
 
 ---
 
-## 14. Field Mapping Configuration
+## 16. Troubleshooting
 
-By default, the service maps:
-
-```json
-{
-  "first name": "firstname",
-  "last name": "lastname",
-  "email": "email",
-  "company": "company",
-  "phone": "phone"
-}
-```
-
-To customize or add HubSpot properties (matching by Tally field `label` or `key`, case-insensitive), set `FIELD_MAPPING` in `.env`:
-
-```env
-FIELD_MAPPING={"first name":"firstname","last name":"lastname","email":"email","company":"company","phone":"phone","role":"jobtitle"}
-```
-
----
-
-## 15. Troubleshooting
-
-- **`401 Invalid webhook signature`**: Confirm `TALLY_SIGNING_SECRET` matches Tally's webhook settings and that no proxy modifies the raw request body before it reaches FastAPI.
-- **`400 Email is required`**: Ensure your Tally form includes an email field mapped to HubSpot's `email` property.
+- **`404 Unknown form configuration`**: Only happens when `create_app(default_form_config=None)` is used explicitly; the default app always falls back to the Lead Generation template. The rejection log includes `form_id`.
+- **`400 Email is required`**: The form is missing an email field or the email field is not mapped to HubSpot's `email` property.
+- **`400 Missing required field: <name>`**: The form's `required_fields` includes a HubSpot property that was not present after mapping. Check the field mapping and the Tally form.
+- **`401 Invalid webhook signature`**: Confirm `TALLY_SIGNING_SECRET` matches Tally's webhook settings and that no proxy modifies the raw request body before FastAPI reads it.
 - **`502 HubSpot authentication error`**: Verify `HUBSPOT_ACCESS_TOKEN` is valid and has `crm.objects.contacts.read` and `crm.objects.contacts.write` scopes.
-- **`503 HubSpot rate limit exceeded`**: HubSpot's CRM Search API is limited to 5 requests/second per account. Failed events are saved in SQLite and can be replayed with `python -m app.replay`.
+- **`502 HubSpot upstream error`**: HubSpot returned a non-retryable client error or persistent `5xx`. Check the structured log's `status_code`.
+- **`503 HubSpot rate limit exceeded`**: HubSpot's CRM Search API is limited to 5 requests/second per account. Tally retries failed deliveries according to its webhook policy; failed events are recorded in SQLite for inspection.
+- **`504 HubSpot request timed out`**: The hard `WEBHOOK_TIMEOUT_SECONDS` budget was exhausted. Tally retries the delivery. Consider increasing the budget only if it stays below Tally's 10-second timeout.
+- **`503` from `/ready`**: The response names the failed check (`hubspot_access_token`, `tally_signing_secret`, `form_configs`, or `event_store`). Fix the corresponding configuration or storage path.
+- **Duplicate contacts**: Contacts are matched by email. Two different emails for the same person will create two contacts; deduplicate in HubSpot if needed.
+
+### Inspecting failed events
+
+Failed events are recorded in SQLite with the event ID, submission ID, error message, and attempt count. Raw payloads are not stored. Use `EventStore.list_failed_events()` or query the `webhook_events` table directly:
+
+```sql
+SELECT event_id, submission_id, error_message, attempts, updated_at
+FROM webhook_events
+WHERE status = 'failed'
+ORDER BY updated_at ASC;
+```
+
+There is no replay CLI by design. Tally retries failed deliveries automatically; once the underlying issue is fixed, the next retry can reclaim the failed event.
 
 ---
 
-## 16. Security Considerations
+## 17. Security considerations
 
 - Never commit `.env`, access tokens, signing secrets, or `data/*.db` files.
 - Keep `TALLY_REQUIRE_SIGNATURE=true` in production.
 - Terminate TLS at your reverse proxy or tunnel (Cloudflare Tunnel, Caddy, Nginx) before forwarding to Uvicorn.
-- Logs intentionally omit PII; failed payloads are only stored in SQLite when HubSpot sync fails and are cleared upon successful completion.
+- Logs intentionally omit PII.
+- Failed events store only the event ID, submission ID, error message, and attempt count. Raw request bodies are never persisted.
+- Databases created by older versions that stored raw payloads are cleaned automatically on startup.
 
 ---
 
-## 17. Known Limitations & Verification Status
+## 18. Known limitations and verification status
 
-### Verified in Live Environment (Original MVP)
-- Real Tally form submissions delivered over HTTPS (Cloudflare Quick Tunnel) to FastAPI.
-- HubSpot contact creation and email-based contact updates in a HubSpot Developer Test Account.
-- End-to-end HTTP `200` webhook acknowledgment on successful sync.
+### Known limitations
 
-### Verified via Automated Mocked Tests (`pytest` + `httpx.MockTransport`)
+- **Static configuration.** The default Lead Generation template needs no configuration. Adding or changing another template requires editing `app/tally.py` and redeploying.
+- **Single-instance SQLite.** The store is intended for one instance with low-to-moderate webhook volume. Horizontal scaling requires a shared database or queue.
+- **Synchronous processing.** The webhook waits for HubSpot so it can return an accurate status. The `WEBHOOK_TIMEOUT_SECONDS` budget keeps it within Tally's window, but HubSpot latency directly affects response time.
+- **No replay CLI.** Tally's retries are the recovery path. If you need durable replay or background workers, add a queue such as Redis/Celery rather than storing raw payloads in SQLite.
+- **Email-based matching only.** Contacts with different emails are not merged.
+- **No custom property creation.** Mapped HubSpot properties must already exist in the portal.
+- **Private app token only.** OAuth installation flows are not implemented.
+- **Tally retry semantics.** Tally retries failed deliveries according to its webhook policy. Unknown forms and validation failures may therefore produce repeated delivery attempts until the configuration is fixed.
+
+### Verified via automated mocked tests (`pytest` + `httpx.MockTransport`)
+
 - `Tally-Signature` HMAC-SHA256 verification and rejection of invalid signatures.
-- Malformed payload and missing-email rejection.
-- SQLite `eventId` deduplication and failure persistence.
-- HubSpot `401`, `429` (with `Retry-After` retry), and `5xx` error handling.
+- Malformed payload and unsupported event-type rejection.
+- Multi-form routing, unknown/missing `formId` rejection, and per-form required fields.
+- SQLite `eventId` deduplication, concurrent claims, and failure persistence.
+- HubSpot `401`, `400`, `429` (with `Retry-After`), `5xx`, and network-error handling.
+- Hard webhook timeout behavior and retry-after-failure.
+- `/health` and `/ready` behavior.
 
-### Not Yet Live-Tested
-- Docker container deployment and `python -m app.replay` against live Tally/HubSpot endpoints.
-- High-concurrency load behavior (SQLite is intended for single-instance, low-to-moderate webhook volume).
+### Not yet live-tested in this repository
+
+- Live Tally and HubSpot endpoints with real credentials.
+- High-concurrency load behavior.
+- Multi-instance deployment with a shared store.
+
+---
+
+## 19. Project structure
+
+```text
+app/
+  __init__.py
+  hubspot.py             HubSpot contact upsert with retries
+  main.py                FastAPI app, webhook pipeline, health/readiness
+  storage.py             SQLite idempotency and failure tracking
+  tally.py               Payloads, field mapping, form templates and registry
+  utils.py               Settings, HMAC verification, JSON log formatter
+tests/
+  test_config.py         Settings validation and loading
+  test_forms.py          Form template and registry validation
+  test_hubspot.py        HubSpot client behavior
+  test_storage.py        SQLite store behavior
+  test_tally.py          Payload, mapping, and HMAC tests
+  test_webhook.py        End-to-end webhook tests
+.github/workflows/ci.yml  Tests, Compose validation, Docker build
+Dockerfile
+compose*.yml
+railway.toml
+render.yaml
+scripts/install.sh
+```
+
+---
+
+## 20. Upgrading from the single-form version
+
+Earlier versions used a global `FIELD_MAPPING` environment variable and ignored `data.formId`. To upgrade:
+
+1. Remove `FIELD_MAPPING` from `.env` (it is no longer read).
+2. Find your Tally form's `data.formId`.
+3. Add a `FormConfig` entry in `app/tally.py` with the old mapping.
+4. Set any per-form `required_fields` (email is always required).
+5. Redeploy and confirm `/ready` returns `200`.
+6. Submit a test response and verify the contact in HubSpot.
+
+Existing SQLite databases are upgraded in place. Any raw payloads left by older versions are cleared on startup.

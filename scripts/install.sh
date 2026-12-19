@@ -4,231 +4,82 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-# Colors when stdout is a terminal
-if [[ -t 1 ]]; then
-  BOLD="\033[1m"
-  GREEN="\033[0;32m"
-  YELLOW="\033[0;33m"
-  RED="\033[0;31m"
-  RESET="\033[0m"
-else
-  BOLD="" GREEN="" YELLOW="" RED="" RESET=""
-fi
+fail() { printf "ERROR: %s\n" "$*" >&2; exit 1; }
 
-info()  { printf "${GREEN}✓${RESET} %s\n" "$*"; }
-warn()  { printf "${YELLOW}!${RESET} %s\n" "$*"; }
-error() { printf "${RED}✗${RESET} %s\n" "$*" >&2; }
-
-require_cmd() {
-  if ! command -v "$1" >/dev/null 2>&1; then
-    error "Missing required command: $1"
-    exit 1
-  fi
+env_value() {
+  local key="$1" source="$2"
+  [[ -f "$source" ]] || return 0
+  sed -n "s/^${key}=//p" "$source" | tail -n 1 | tr -d '\r'
 }
 
-port_in_use() {
-  local port="$1"
-  if command -v ss >/dev/null 2>&1; then
-    ss -tuln 2>/dev/null | grep -qE "[:.]${port}[[:space:]]"
-  else
-    return 1
-  fi
-}
+command -v docker >/dev/null 2>&1 || fail "docker is not installed"
+command -v curl >/dev/null 2>&1 || fail "curl is not installed"
+docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is required"
 
-printf "${BOLD}=== Tally -> HubSpot VPS Installer ===${RESET}\n\n"
+printf "=== Tally -> HubSpot Setup ===\n\n"
+printf "Prerequisite: your domain's DNS A record points to this server, and ports 80/443 are open.\n\n"
 
-# 1. Pre-flight checks
-require_cmd docker
-require_cmd curl
-if ! docker compose version >/dev/null 2>&1; then
-  error "Docker Compose v2 is required ('docker compose version' failed)."
-  exit 1
-fi
-info "Docker and Docker Compose v2 detected"
+EXISTING_DOMAIN="$(awk 'NR==1 {print $1}' Caddyfile 2>/dev/null || true)"
+while [[ -z "${DOMAIN:-}" ]]; do
+  read -rp "Public domain [${EXISTING_DOMAIN}]: " DOMAIN
+  DOMAIN="${DOMAIN:-$EXISTING_DOMAIN}"
+  DOMAIN="${DOMAIN// /}"
+  [[ "$DOMAIN" == *.* ]] || { DOMAIN=""; printf "Enter a valid domain name.\n"; }
+done
 
-# 2. Deployment mode
-printf "\n${BOLD}1) HTTPS & Exposure${RESET}\n"
-printf "  1) Built-in HTTPS with Caddy (own domain / DuckDNS)\n"
-printf "  2) Cloudflare Named Tunnel (permanent URL via TUNNEL_TOKEN)\n"
-printf "  3) Cloudflare Quick Tunnel (zero-domain temporary URL for testing)\n"
-printf "  4) Existing reverse proxy (exposes port 8000)\n"
-read -rp "Choose [1]: " DEPLOY_MODE
-DEPLOY_MODE="${DEPLOY_MODE:-1}"
-
-DOMAIN=""
-TUNNEL_TOKEN=""
-TUNNEL_HOST=""
-
-case "$DEPLOY_MODE" in
-  1)
-    while true; do
-      read -rp "Public domain for webhooks (e.g. hooks.example.com): " DOMAIN
-      DOMAIN="$(printf '%s' "$DOMAIN" | tr -d '[:space:]')"
-      if [[ -n "$DOMAIN" && "$DOMAIN" == *.* ]]; then
-        break
-      fi
-      warn "Please enter a valid domain name (e.g. hooks.example.com)."
-    done
-    for p in 80 443; do
-      if port_in_use "$p"; then
-        warn "Port $p appears to be in use. Caddy needs ports 80 and 443 for automatic TLS."
-      fi
-    done
-    ;;
-  2)
-    read -rp "Configured Cloudflare Tunnel hostname (optional, e.g. hooks.example.com): " TUNNEL_HOST
-    TUNNEL_HOST="$(printf '%s' "$TUNNEL_HOST" | tr -d '[:space:]')"
-    ;;
-  3)
-    info "Using automated Cloudflare Quick Tunnel (no domain required)"
-    ;;
-  4)
-    if port_in_use 8000; then
-      warn "Port 8000 appears to be in use."
-    fi
-    ;;
-  *)
-    error "Invalid selection: $DEPLOY_MODE"
-    exit 1
-    ;;
-esac
-
-# 3. Environment configuration (.env)
-WRITE_ENV=true
-if [[ -f .env ]]; then
-  printf "\n"
-  read -rp "Existing .env found. Keep it as-is? [Y/n]: " KEEP_ENV
-  KEEP_ENV="${KEEP_ENV:-Y}"
-  if [[ "$KEEP_ENV" =~ ^[Yy]$ ]]; then
-    WRITE_ENV=false
-    info "Keeping existing .env"
-  else
-    BACKUP_PATH=".env.bak.$(date +%Y%m%d%H%M%S)"
-    cp .env "$BACKUP_PATH"
-    chmod 600 "$BACKUP_PATH"
-    info "Backed up existing .env to $BACKUP_PATH"
-  fi
-fi
-
-if [[ "$WRITE_ENV" == true ]]; then
-  printf "\n${BOLD}2) HubSpot Credentials${RESET}\n"
+HUBSPOT_TOKEN="${HUBSPOT_ACCESS_TOKEN:-$(env_value HUBSPOT_ACCESS_TOKEN .env)}"
+if [[ -z "$HUBSPOT_TOKEN" ]]; then
   while true; do
     read -rsp "HubSpot Private App Token (pat-...): " HUBSPOT_TOKEN
     printf "\n"
-    if [[ -z "$HUBSPOT_TOKEN" ]]; then
-      warn "HubSpot token cannot be empty."
-      continue
-    fi
-    if curl -fsS -H "Authorization: Bearer ${HUBSPOT_TOKEN}" \
-      "https://api.hubapi.com/crm/v3/objects/contacts?limit=1" >/dev/null 2>&1; then
-      info "HubSpot token verified"
-      break
-    else
-      warn "Could not verify token against HubSpot API."
-      read -rp "Continue with this token anyway? [y/N]: " FORCE_TOKEN
-      if [[ "${FORCE_TOKEN:-N}" =~ ^[Yy]$ ]]; then
-        break
-      fi
-    fi
+    [[ -n "$HUBSPOT_TOKEN" ]] && break
+    printf "Token cannot be empty.\n"
   done
-
-  printf "\n${BOLD}3) Tally Webhook Security${RESET}\n"
-  read -rp "Enforce Tally webhook signature verification? [Y/n]: " REQ_SIG
-  REQ_SIG="${REQ_SIG:-Y}"
-  if [[ "$REQ_SIG" =~ ^[Yy]$ ]]; then
-    TALLY_REQUIRE_SIGNATURE="true"
-    while true; do
-      read -rsp "Tally Signing Secret: " TALLY_SECRET
-      printf "\n"
-      if [[ -n "$TALLY_SECRET" ]]; then
-        break
-      fi
-      warn "Tally signing secret cannot be empty when signature verification is enabled."
-    done
-  else
-    TALLY_REQUIRE_SIGNATURE="false"
-    TALLY_SECRET=""
-    warn "Signature verification disabled (not recommended for production)."
+  if ! curl -fsS -H "Authorization: Bearer ${HUBSPOT_TOKEN}" \
+    "https://api.hubapi.com/crm/v3/objects/contacts?limit=1" >/dev/null 2>&1; then
+    read -rp "Could not verify HubSpot token. Continue anyway? [y/N]: " FORCE
+    [[ "${FORCE:-N}" =~ ^[Yy]$ ]] || fail "Aborted"
   fi
+fi
 
-  if [[ "$DEPLOY_MODE" == "2" ]]; then
-    printf "\n${BOLD}4) Cloudflare Tunnel Token${RESET}\n"
-    while true; do
-      read -rsp "Cloudflare Tunnel Token: " TUNNEL_TOKEN
-      printf "\n"
-      if [[ -n "$TUNNEL_TOKEN" ]]; then
-        break
-      fi
-      warn "Cloudflare Tunnel Token cannot be empty."
-    done
-  fi
+TALLY_SECRET="${TALLY_SIGNING_SECRET:-$(env_value TALLY_SIGNING_SECRET .env)}"
+if [[ -z "$TALLY_SECRET" ]]; then
+  while true; do
+    read -rsp "Tally Signing Secret: " TALLY_SECRET
+    printf "\n"
+    [[ -n "$TALLY_SECRET" ]] && break
+    printf "Signing secret cannot be empty.\n"
+  done
+fi
 
-  umask 077
-  cat > .env <<EOF
+umask 077
+cat > .env <<EOF
 HUBSPOT_ACCESS_TOKEN=${HUBSPOT_TOKEN}
 HUBSPOT_BASE_URL=https://api.hubapi.com
 TALLY_SIGNING_SECRET=${TALLY_SECRET}
-TALLY_REQUIRE_SIGNATURE=${TALLY_REQUIRE_SIGNATURE}
+TALLY_REQUIRE_SIGNATURE=true
 DATABASE_PATH=data/events.db
 HUBSPOT_TIMEOUT_SECONDS=4.0
 HUBSPOT_MAX_RETRIES=2
 HUBSPOT_RETRY_BASE_DELAY=0.5
+WEBHOOK_TIMEOUT_SECONDS=8.0
 LOG_LEVEL=INFO
 EOF
-  if [[ -n "$TUNNEL_TOKEN" ]]; then
-    printf "CLOUDFLARE_TUNNEL_TOKEN=%s\n" "$TUNNEL_TOKEN" >> .env
-  fi
-  chmod 600 .env
-  info "Wrote .env (permissions 600)"
-elif [[ "$DEPLOY_MODE" == "2" ]] && ! grep -qE '^CLOUDFLARE_TUNNEL_TOKEN=.+' .env; then
-  printf "\n${BOLD}Cloudflare Tunnel Token${RESET}\n"
-  while true; do
-    read -rsp "Cloudflare Tunnel Token: " TUNNEL_TOKEN
-    printf "\n"
-    if [[ -n "$TUNNEL_TOKEN" ]]; then
-      break
-    fi
-    warn "Cloudflare Tunnel Token cannot be empty."
-  done
-  printf "CLOUDFLARE_TUNNEL_TOKEN=%s\n" "$TUNNEL_TOKEN" >> .env
-  info "Added CLOUDFLARE_TUNNEL_TOKEN to .env"
-fi
+chmod 600 .env
 
-# 4. Data directory for SQLite idempotency store
-mkdir -p data
-if [[ "$(id -u)" -eq 0 ]]; then
-  chown -R 1000:1000 data
-fi
-
-# 5. Build and start Compose stack
-printf "\n${BOLD}Building & Starting Containers${RESET}\n"
-COMPOSE_ARGS=(-f compose.yml)
-case "$DEPLOY_MODE" in
-  1)
-    cat > Caddyfile <<EOF
+cat > Caddyfile <<EOF
 ${DOMAIN} {
     reverse_proxy tally-hubspot:8000
 }
 EOF
-    info "Wrote Caddyfile for ${DOMAIN}"
-    COMPOSE_ARGS+=(-f compose.vps.yml)
-    ;;
-  2)
-    COMPOSE_ARGS+=(-f compose.tunnel.yml)
-    ;;
-  3)
-    COMPOSE_ARGS+=(-f compose.quicktunnel.yml)
-    ;;
-esac
 
-docker compose "${COMPOSE_ARGS[@]}" up -d --build
+docker compose -f compose.yml -f compose.vps.yml up -d --build
 
-# 6. Wait for /health
-printf "Waiting for service health"
-HEALTHY=false
-for _ in {1..20}; do
-  if curl -fsS http://127.0.0.1:8000/health >/dev/null 2>&1; then
-    HEALTHY=true
+printf "Waiting for service"
+READY=false
+for _ in {1..30}; do
+  if curl -fsS http://127.0.0.1:8000/ready >/dev/null 2>&1; then
+    READY=true
     break
   fi
   printf "."
@@ -236,56 +87,9 @@ for _ in {1..20}; do
 done
 printf "\n"
 
-if [[ "$HEALTHY" != true ]]; then
-  error "Service did not pass /health in time. Recent logs:"
-  docker compose "${COMPOSE_ARGS[@]}" logs --tail=50
-  exit 1
+if [[ "$READY" != true ]]; then
+  docker compose -f compose.yml -f compose.vps.yml logs --tail=50
+  fail "Service did not become ready"
 fi
-info "Service is healthy (/health -> 200 OK)"
 
-# 7. Resolve webhook URL
-COMPOSE_CMD="docker compose ${COMPOSE_ARGS[*]}"
-case "$DEPLOY_MODE" in
-  1)
-    WEBHOOK_URL="https://${DOMAIN}/webhooks/tally"
-    ;;
-  2)
-    if [[ -n "$TUNNEL_HOST" ]]; then
-      WEBHOOK_URL="https://${TUNNEL_HOST}/webhooks/tally"
-    else
-      WEBHOOK_URL="https://<your-tunnel-hostname>/webhooks/tally"
-    fi
-    ;;
-  3)
-    printf "Waiting for Cloudflare Quick Tunnel URL"
-    QUICK_URL=""
-    for _ in {1..15}; do
-      QUICK_URL="$(docker compose "${COMPOSE_ARGS[@]}" logs cloudflared 2>&1 \
-        | grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' | head -n1 || true)"
-      if [[ -n "$QUICK_URL" ]]; then
-        break
-      fi
-      printf "."
-      sleep 2
-    done
-    printf "\n"
-    if [[ -n "$QUICK_URL" ]]; then
-      WEBHOOK_URL="${QUICK_URL}/webhooks/tally"
-    else
-      warn "Could not detect Quick Tunnel URL yet. Check: ${COMPOSE_CMD} logs cloudflared"
-      WEBHOOK_URL="https://<check-cloudflared-logs>/webhooks/tally"
-    fi
-    ;;
-  4)
-    WEBHOOK_URL="http://<your-vps-ip>:8000/webhooks/tally"
-    ;;
-esac
-
-printf "\n${BOLD}=== Ready for Tally ===${RESET}\n"
-printf "1. Open your Tally form -> Integrations -> Webhooks\n"
-printf "2. Set Endpoint URL to:\n     ${BOLD}%s${RESET}\n" "$WEBHOOK_URL"
-printf "3. Submit a test form and verify the contact in HubSpot.\n\n"
-printf "Useful commands:\n"
-printf "  Logs:    %s logs -f\n" "$COMPOSE_CMD"
-printf "  Status:  %s ps\n" "$COMPOSE_CMD"
-printf "  Stop:    %s down\n" "$COMPOSE_CMD"
+printf "\nReady. Tally webhook URL:\n\n  https://%s/webhooks/tally\n\n" "$DOMAIN"

@@ -1,4 +1,4 @@
-"""SQLite-backed idempotency and failed-submission recovery store."""
+"""SQLite-backed idempotency and failure-tracking store."""
 
 from __future__ import annotations
 
@@ -26,18 +26,17 @@ class EventClaim:
 
 @dataclass(frozen=True)
 class FailedEvent:
-    """A failed webhook event persisted for inspection or replay."""
+    """A failed webhook event persisted for operational inspection."""
 
     event_id: str
     submission_id: str | None
     error_message: str | None
-    payload_json: str | None
     attempts: int
     updated_at: str
 
 
 class EventStore:
-    """Durable SQLite store for webhook idempotency and failure recovery."""
+    """Durable SQLite store for webhook idempotency and failure tracking."""
 
     def __init__(self, database_path: str = "data/events.db") -> None:
         self._database_path = database_path
@@ -56,8 +55,12 @@ class EventStore:
         with self._lock:
             if self._memory_conn is not None:
                 self._memory_conn.row_factory = sqlite3.Row
-                yield self._memory_conn
-                self._memory_conn.commit()
+                try:
+                    yield self._memory_conn
+                    self._memory_conn.commit()
+                except Exception:
+                    self._memory_conn.rollback()
+                    raise
                 return
 
             conn = sqlite3.connect(self._database_path, timeout=5.0)
@@ -83,13 +86,27 @@ class EventStore:
                     hubspot_contact_id TEXT,
                     hubspot_action TEXT,
                     error_message TEXT,
-                    payload_json TEXT,
                     attempts INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_webhook_events_status
+                ON webhook_events(status)
+                """
+            )
+
+            # Older versions stored raw payloads for a replay CLI. Replay was
+            # removed because Tally retries failed deliveries; clear any
+            # remaining customer data so the database stays PII-minimal.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(webhook_events)")}
+            if "payload_json" in columns:
+                conn.execute(
+                    "UPDATE webhook_events SET payload_json = NULL WHERE payload_json IS NOT NULL"
+                )
 
     def claim_event(self, event_id: str, submission_id: str | None = None) -> EventClaim:
         """Claim an event ID for processing, or report duplicate/in-progress status."""
@@ -125,14 +142,18 @@ class EventStore:
             if status == "processing":
                 return EventClaim(state="in_progress")
 
-            # Previously failed: allow retry/replay to reclaim it.
+            # A previous attempt failed. Tally retries failed deliveries, so
+            # allow the same event to be reclaimed on the next delivery.
             conn.execute(
                 """
                 UPDATE webhook_events
-                SET status = 'processing', attempts = attempts + 1, updated_at = ?
+                SET status = 'processing',
+                    submission_id = COALESCE(?, submission_id),
+                    attempts = attempts + 1,
+                    updated_at = ?
                 WHERE event_id = ?
                 """,
-                (now, event_id),
+                (submission_id, now, event_id),
             )
             return EventClaim(state="claimed")
 
@@ -142,7 +163,7 @@ class EventStore:
         hubspot_action: str,
         hubspot_contact_id: str,
     ) -> None:
-        """Mark an event as completed and clear any stored payload PII."""
+        """Mark an event as completed and clear any previous error."""
         now = _utc_now()
         with self._connect() as conn:
             conn.execute(
@@ -152,20 +173,14 @@ class EventStore:
                     hubspot_action = ?,
                     hubspot_contact_id = ?,
                     error_message = NULL,
-                    payload_json = NULL,
                     updated_at = ?
                 WHERE event_id = ?
                 """,
                 (hubspot_action, hubspot_contact_id, now, event_id),
             )
 
-    def mark_failed(
-        self,
-        event_id: str,
-        error_message: str,
-        payload_json: str | None = None,
-    ) -> None:
-        """Persist a failed event with its error and raw payload for recovery."""
+    def mark_failed(self, event_id: str, error_message: str) -> None:
+        """Persist a failed event for inspection; raw payloads are not stored."""
         now = _utc_now()
         with self._connect() as conn:
             conn.execute(
@@ -173,19 +188,27 @@ class EventStore:
                 UPDATE webhook_events
                 SET status = 'failed',
                     error_message = ?,
-                    payload_json = ?,
                     updated_at = ?
                 WHERE event_id = ?
                 """,
-                (error_message[:500], payload_json, now, event_id),
+                (error_message[:500], now, event_id),
             )
+
+    def is_ready(self) -> bool:
+        """Verify that the SQLite database is reachable."""
+        try:
+            with self._connect() as conn:
+                conn.execute("SELECT 1").fetchone()
+            return True
+        except sqlite3.Error:
+            return False
 
     def list_failed_events(self, limit: int = 50) -> list[FailedEvent]:
         """Return failed events ordered from oldest to newest."""
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT event_id, submission_id, error_message, payload_json, attempts, updated_at
+                SELECT event_id, submission_id, error_message, attempts, updated_at
                 FROM webhook_events
                 WHERE status = 'failed'
                 ORDER BY updated_at ASC
@@ -199,7 +222,6 @@ class EventStore:
                 event_id=row["event_id"],
                 submission_id=row["submission_id"],
                 error_message=row["error_message"],
-                payload_json=row["payload_json"],
                 attempts=row["attempts"],
                 updated_at=row["updated_at"],
             )

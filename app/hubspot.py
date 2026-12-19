@@ -137,7 +137,8 @@ class HubSpotClient:
         if not email:
             raise ValueError("Contact email is required for HubSpot upsert")
 
-        properties = {key: value for key, value in fields.items() if value is not None}
+        # Never overwrite existing HubSpot data with empty values.
+        properties = {key: value for key, value in fields.items() if value}
 
         async with self._build_client() as client:
             search_response = await self._request_with_retry(

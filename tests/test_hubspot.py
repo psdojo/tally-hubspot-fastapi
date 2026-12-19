@@ -11,6 +11,7 @@ import pytest
 from app.hubspot import (
     HubSpotAuthError,
     HubSpotClient,
+    HubSpotClientError,
     HubSpotRateLimitError,
     HubSpotTransientError,
 )
@@ -71,6 +72,33 @@ def test_upsert_updates_existing_contact() -> None:
     ]
 
 
+def test_upsert_only_sends_provided_properties() -> None:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/crm/v3/objects/contacts/search":
+            return httpx.Response(200, json={"results": [{"id": "202"}]})
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"id": "202"})
+
+    client = _make_client(handler)
+    asyncio.run(
+        client.upsert_contact(
+            {"email": "existing@example.com", "company": "Acme", "firstname": ""}
+        )
+    )
+
+    assert captured["properties"] == {"email": "existing@example.com", "company": "Acme"}
+    assert "firstname" not in captured["properties"]
+
+
+def test_upsert_requires_email() -> None:
+    client = _make_client(lambda request: httpx.Response(200))
+
+    with pytest.raises(ValueError, match="email"):
+        asyncio.run(client.upsert_contact({"firstname": "No Email"}))
+
+
 def test_upsert_raises_auth_error_without_retrying() -> None:
     attempts = 0
 
@@ -82,6 +110,21 @@ def test_upsert_raises_auth_error_without_retrying() -> None:
     client = _make_client(handler)
     with pytest.raises(HubSpotAuthError):
         asyncio.run(client.upsert_contact({"email": "ada@example.com"}))
+
+    assert attempts == 1
+
+
+def test_upsert_raises_client_error_for_non_retryable_4xx() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(400, json={"message": "Invalid property"})
+
+    client = _make_client(handler)
+    with pytest.raises(HubSpotClientError):
+        asyncio.run(client.upsert_contact({"email": "bad@example.com"}))
 
     assert attempts == 1
 
@@ -127,6 +170,21 @@ def test_upsert_retries_on_server_error_and_raises_when_exhausted() -> None:
         nonlocal attempts
         attempts += 1
         return httpx.Response(503, json={"message": "Service unavailable"})
+
+    client = _make_client(handler)
+    with pytest.raises(HubSpotTransientError):
+        asyncio.run(client.upsert_contact({"email": "down@example.com"}))
+
+    assert attempts == 3
+
+
+def test_upsert_retries_on_network_error_and_raises_when_exhausted() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ConnectError("connection failed", request=request)
 
     client = _make_client(handler)
     with pytest.raises(HubSpotTransientError):
