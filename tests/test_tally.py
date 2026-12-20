@@ -35,6 +35,116 @@ def test_payload_validation_rejects_malformed_envelope() -> None:
         TallyWebhookPayload.model_validate({"eventType": "FORM_RESPONSE", "data": {}})
 
 
+def test_payload_preserves_unknown_fields_and_flexible_values() -> None:
+    payload = TallyWebhookPayload.model_validate(
+        {
+            "eventId": "evt_1",
+            "eventType": "FORM_RESPONSE",
+            "webhookVersion": "2",
+            "data": {
+                "responseId": "resp_1",
+                "formId": "form_1",
+                "submissionUrl": "https://tally.so/r/form_1?response=resp_1",
+                "fields": [
+                    {
+                        "key": "q_name",
+                        "label": "Name",
+                        "type": "INPUT_TEXT",
+                        "value": "Ada",
+                    },
+                    {
+                        "key": "q_role",
+                        "label": "Role",
+                        "type": "MULTIPLE_CHOICE",
+                        "value": "opt_2",
+                        "options": [
+                            {"id": "opt_1", "text": "Developer"},
+                            {"id": "opt_2", "text": "Founder"},
+                        ],
+                    },
+                    {
+                        "key": "q_cv",
+                        "label": "CV",
+                        "type": "FILE_UPLOAD",
+                        "value": [
+                            {
+                                "url": "https://files.tally.so/cv.pdf",
+                                "name": "cv.pdf",
+                                "mimeType": "application/pdf",
+                            }
+                        ],
+                    },
+                    {
+                        "key": "q_skills",
+                        "label": "Skills",
+                        "type": "MATRIX",
+                        "value": [{"row": "Frontend", "column": "Expert"}],
+                        "rows": [{"id": "r1", "text": "Frontend"}],
+                        "columns": [{"id": "c1", "text": "Expert"}],
+                    },
+                    {
+                        "key": "q_custom",
+                        "label": "Custom",
+                        "type": "INPUT_TEXT",
+                        "value": "kept",
+                        "unexpectedField": {"nested": True},
+                    },
+                ],
+            },
+        }
+    )
+
+    assert payload.model_extra == {"webhookVersion": "2"}
+    assert payload.data.model_extra == {
+        "submissionUrl": "https://tally.so/r/form_1?response=resp_1"
+    }
+
+    name, role, cv, matrix, custom = payload.data.fields
+    assert name.value == "Ada"
+    assert role.value == "opt_2"
+    assert role.options == [
+        {"id": "opt_1", "text": "Developer"},
+        {"id": "opt_2", "text": "Founder"},
+    ]
+    assert cv.value == [
+        {
+            "url": "https://files.tally.so/cv.pdf",
+            "name": "cv.pdf",
+            "mimeType": "application/pdf",
+        }
+    ]
+    assert matrix.value == [{"row": "Frontend", "column": "Expert"}]
+    assert matrix.model_extra == {
+        "rows": [{"id": "r1", "text": "Frontend"}],
+        "columns": [{"id": "c1", "text": "Expert"}],
+    }
+    assert custom.model_extra == {"unexpectedField": {"nested": True}}
+
+
+def test_mapping_only_uses_mapped_fields_not_preserved_extras() -> None:
+    payload = TallyWebhookPayload.model_validate(
+        {
+            "eventId": "evt_1",
+            "eventType": "FORM_RESPONSE",
+            "data": {
+                "fields": [
+                    {
+                        "key": "q_email",
+                        "label": "Email",
+                        "type": "INPUT_EMAIL",
+                        "value": "ada@example.com",
+                        "unexpectedField": "ignored",
+                    }
+                ]
+            },
+        }
+    )
+
+    mapped = map_tally_fields_to_hubspot(payload.data.fields, {"email": "email"})
+
+    assert mapped == {"email": "ada@example.com"}
+
+
 def test_mapping_handles_missing_optional_fields_and_option_types() -> None:
     fields = [
         TallyField(key="q_email", label="Email", type="INPUT_EMAIL", value="  ada@example.com  "),

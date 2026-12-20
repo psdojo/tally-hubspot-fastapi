@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from app.tally import (
-    DEFAULT_FORM_CONFIG,
+from app.templates import (
     FORM_CONFIGS,
+    GENERIC_TEMPLATE,
     LEAD_GEN_TEMPLATE,
     FormConfig,
     get_form_config,
@@ -61,12 +61,36 @@ def test_get_form_config_handles_unknown_missing_and_whitespace() -> None:
     assert get_form_config("   ", registry) is None
 
 
-def test_default_registry_is_empty_and_lead_gen_is_default() -> None:
-    assert FORM_CONFIGS == {}
-    assert DEFAULT_FORM_CONFIG is LEAD_GEN_TEMPLATE
+def test_hardcoded_registry_maps_lead_gen_form_id() -> None:
+    assert FORM_CONFIGS == {"RW4NkK": LEAD_GEN_TEMPLATE}
+    assert get_form_config("RW4NkK", FORM_CONFIGS) is LEAD_GEN_TEMPLATE
+    assert get_form_config("  RW4NkK  ", FORM_CONFIGS) is LEAD_GEN_TEMPLATE
+    assert get_form_config("unknown", FORM_CONFIGS) is None
+
+    assert GENERIC_TEMPLATE.name == "Generic"
+    assert GENERIC_TEMPLATE.required_fields == ("email",)
+    assert GENERIC_TEMPLATE.field_mapping["email"] == "email"
+    assert GENERIC_TEMPLATE.static_properties == {}
+
+    # Lead Generation is a specialized child of Generic.
     assert LEAD_GEN_TEMPLATE.name == "Lead Generation"
     assert LEAD_GEN_TEMPLATE.static_properties == {"lifecyclestage": "lead"}
-    assert LEAD_GEN_TEMPLATE.required_fields == ("email",)
+    assert LEAD_GEN_TEMPLATE.required_fields == (
+        "email",
+        "firstname",
+        "lastname",
+        "company",
+        "jobtitle",
+        "company_size",
+    )
+    assert dict(GENERIC_TEMPLATE.field_mapping).items() <= dict(
+        LEAD_GEN_TEMPLATE.field_mapping
+    ).items()
+    assert LEAD_GEN_TEMPLATE.field_mapping["company name"] == "company"
+    assert LEAD_GEN_TEMPLATE.field_mapping["job title"] == "jobtitle"
+    assert LEAD_GEN_TEMPLATE.field_mapping["company size"] == "company_size"
+    assert LEAD_GEN_TEMPLATE.field_mapping["newsletter opt-in"] == "newsletter_opt_in"
+    assert "newsletter_opt_in" not in LEAD_GEN_TEMPLATE.required_fields
 
 
 def test_form_config_normalizes_static_properties() -> None:

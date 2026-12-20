@@ -41,28 +41,12 @@ class EventStore:
     def __init__(self, database_path: str = "data/events.db") -> None:
         self._database_path = database_path
         self._lock = threading.Lock()
-        self._memory_conn: sqlite3.Connection | None = None
-
-        if database_path != ":memory:":
-            Path(database_path).parent.mkdir(parents=True, exist_ok=True)
-        else:
-            self._memory_conn = sqlite3.connect(":memory:", check_same_thread=False)
-
+        Path(database_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            if self._memory_conn is not None:
-                self._memory_conn.row_factory = sqlite3.Row
-                try:
-                    yield self._memory_conn
-                    self._memory_conn.commit()
-                except Exception:
-                    self._memory_conn.rollback()
-                    raise
-                return
-
             conn = sqlite3.connect(self._database_path, timeout=5.0)
             conn.row_factory = sqlite3.Row
             try:
@@ -98,15 +82,6 @@ class EventStore:
                 ON webhook_events(status)
                 """
             )
-
-            # Older versions stored raw payloads for a replay CLI. Replay was
-            # removed because Tally retries failed deliveries; clear any
-            # remaining customer data so the database stays PII-minimal.
-            columns = {row["name"] for row in conn.execute("PRAGMA table_info(webhook_events)")}
-            if "payload_json" in columns:
-                conn.execute(
-                    "UPDATE webhook_events SET payload_json = NULL WHERE payload_json IS NOT NULL"
-                )
 
     def claim_event(self, event_id: str, submission_id: str | None = None) -> EventClaim:
         """Claim an event ID for processing, or report duplicate/in-progress status."""

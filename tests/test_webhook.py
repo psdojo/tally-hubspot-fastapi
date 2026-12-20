@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from app.hubspot import HubSpotClient
 from app.main import create_app
 from app.storage import EventStore
-from app.tally import LEAD_GEN_TEMPLATE, FormConfig
+from app.templates import FORM_CONFIGS, FormConfig
 from app.utils import Settings, compute_signature
 
 SIGNING_SECRET = "super-secret-tally-key"
@@ -98,7 +98,6 @@ def _build_test_client(
     *,
     settings: Settings | None = None,
     form_configs: dict[str, FormConfig] | None = None,
-    default_form_config: FormConfig | None = None,
 ) -> tuple[TestClient, EventStore]:
     settings = settings or Settings(
         hubspot_access_token="test-token",
@@ -123,7 +122,6 @@ def _build_test_client(
         hubspot_client=hubspot,
         event_store=store,
         form_configs=TEST_FORM_CONFIGS if form_configs is None else form_configs,
-        default_form_config=default_form_config,
     )
     return TestClient(app), store
 
@@ -145,7 +143,72 @@ def test_health_and_ready_endpoints(tmp_path: Path) -> None:
     assert client.get("/ready").json() == {"status": "ready"}
 
 
-def test_default_lead_gen_template_handles_any_form(tmp_path: Path) -> None:
+def _lead_gen_payload(
+    event_id: str,
+    *,
+    include_company_size: bool = True,
+    include_newsletter: bool = False,
+) -> dict:
+    fields = [
+        {"key": "q_first", "label": "First name", "type": "INPUT_TEXT", "value": "Grace"},
+        {"key": "q_last", "label": "Last name", "type": "INPUT_TEXT", "value": "Hopper"},
+        {
+            "key": "q_email",
+            "label": "Email",
+            "type": "INPUT_EMAIL",
+            "value": "grace@example.com",
+        },
+        {
+            "key": "q_title",
+            "label": "Job title",
+            "type": "INPUT_TEXT",
+            "value": "Engineer",
+        },
+        {
+            "key": "q_company",
+            "label": "Company name",
+            "type": "INPUT_TEXT",
+            "value": "Compiler Inc",
+        },
+    ]
+    if include_company_size:
+        fields.append(
+            {
+                "key": "q_size",
+                "label": "Company size",
+                "type": "DROPDOWN",
+                "value": "opt_2",
+                "options": [
+                    {"id": "opt_1", "text": "1-10"},
+                    {"id": "opt_2", "text": "11-50"},
+                ],
+            }
+        )
+    if include_newsletter:
+        fields.append(
+            {
+                "key": "q_newsletter",
+                "label": "Newsletter opt-in",
+                "type": "CHECKBOXES",
+                "value": ["opt_yes"],
+                "options": [{"id": "opt_yes", "text": "Yes"}],
+            }
+        )
+    return {
+        "eventId": event_id,
+        "eventType": "FORM_RESPONSE",
+        "createdAt": "2026-12-18T00:00:00.000Z",
+        "data": {
+            "responseId": f"{event_id}_sub",
+            "submissionId": f"{event_id}_sub",
+            "formId": "RW4NkK",
+            "formName": "Lead generation form",
+            "fields": fields,
+        },
+    }
+
+
+def test_hardcoded_form_id_selects_lead_gen_template(tmp_path: Path) -> None:
     created_properties: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -157,19 +220,45 @@ def test_default_lead_gen_template_handles_any_form(tmp_path: Path) -> None:
     client, _ = _build_test_client(
         tmp_path,
         handler,
-        form_configs={},
-        default_form_config=LEAD_GEN_TEMPLATE,
+        form_configs=FORM_CONFIGS,
     )
 
     assert client.get("/ready").status_code == 200
-    response = _signed_post(
-        client,
-        _sample_payload(event_id="evt_default_lead", form_id="any_form_id"),
-    )
+    response = _signed_post(client, _lead_gen_payload("evt_lead_gen"))
     assert response.status_code == 200
-    assert response.json()["hubspot"] == {"action": "created", "id": "9001"}
-    assert created_properties[-1]["firstname"] == "Grace"
-    assert created_properties[-1]["lifecyclestage"] == "lead"
+    assert created_properties[-1] == {
+        "lifecyclestage": "lead",
+        "email": "grace@example.com",
+        "firstname": "Grace",
+        "lastname": "Hopper",
+        "jobtitle": "Engineer",
+        "company": "Compiler Inc",
+        "company_size": "11-50",
+    }
+
+    # Optional newsletter checkbox is sent only when checked.
+    newsletter = _signed_post(
+        client,
+        _lead_gen_payload("evt_lead_newsletter", include_newsletter=True),
+    )
+    assert newsletter.status_code == 200
+    assert created_properties[-1]["newsletter_opt_in"] == "Yes"
+
+    # Required mapped fields reject incomplete submissions.
+    missing_size = _signed_post(
+        client,
+        _lead_gen_payload("evt_lead_missing_size", include_company_size=False),
+    )
+    assert missing_size.status_code == 400
+    assert missing_size.json()["detail"] == "Missing required field: company_size"
+
+    # Forms without a hardcoded mapping fall back to Generic (no lifecycle stage).
+    fallback = _signed_post(
+        client,
+        _sample_payload(event_id="evt_scratch_form", form_id="scratch_form"),
+    )
+    assert fallback.status_code == 200
+    assert "lifecyclestage" not in created_properties[-1]
 
 
 def test_ready_reports_missing_configuration(tmp_path: Path) -> None:
@@ -207,9 +296,8 @@ def test_ready_reports_missing_configuration(tmp_path: Path) -> None:
         _success_handler,
         form_configs={},
     )
-    response = empty_registry.get("/ready")
-    assert response.status_code == 503
-    assert "form_configs" in response.json()["detail"]
+    # Generic fallback always provides a template for unknown/missing form IDs.
+    assert empty_registry.get("/ready").status_code == 200
 
     unavailable_store, store = _build_test_client(tmp_path / "store-down", _success_handler)
     store.is_ready = lambda: False  # type: ignore[method-assign]
@@ -276,20 +364,31 @@ def test_multi_form_routing_uses_form_specific_mapping(tmp_path: Path) -> None:
     assert created_properties[-1]["lifecyclestage"] == "lead"
 
 
-def test_unknown_or_missing_form_id_returns_404(tmp_path: Path) -> None:
-    client, _ = _build_test_client(tmp_path, _success_handler)
+def test_unknown_or_missing_form_id_uses_generic_template(tmp_path: Path) -> None:
+    created_properties: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/crm/v3/objects/contacts/search":
+            return httpx.Response(200, json={"results": []})
+        created_properties.append(json.loads(request.content)["properties"])
+        return httpx.Response(201, json={"id": "9001"})
+
+    client, _ = _build_test_client(tmp_path, handler)
 
     unknown = _signed_post(
         client,
         _sample_payload(event_id="evt_unknown", form_id="not-registered"),
     )
-    assert unknown.status_code == 404
+    assert unknown.status_code == 200
+    assert created_properties[-1]["firstname"] == "Grace"
+    assert "lifecyclestage" not in created_properties[-1]
 
     missing = _signed_post(
         client,
         _sample_payload(event_id="evt_missing_form", form_id=None),
     )
-    assert missing.status_code == 404
+    assert missing.status_code == 200
+    assert "lifecyclestage" not in created_properties[-1]
 
 
 def test_per_form_required_fields(tmp_path: Path) -> None:

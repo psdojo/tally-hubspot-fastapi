@@ -14,12 +14,14 @@ from pydantic import ValidationError
 from app.hubspot import HubSpotAuthError, HubSpotClient, HubSpotError, HubSpotRateLimitError
 from app.storage import EventStore
 from app.tally import (
-    DEFAULT_FORM_CONFIG,
-    FORM_CONFIGS,
-    FormConfig,
     TallyWebhookPayload,
-    get_form_config,
     map_tally_fields_to_hubspot,
+)
+from app.templates import (
+    FORM_CONFIGS,
+    GENERIC_TEMPLATE,
+    FormConfig,
+    get_form_config,
 )
 from app.utils import JsonFormatter, Settings, SignatureError, load_settings, verify_signature
 
@@ -49,7 +51,6 @@ def create_app(
     hubspot_client: HubSpotClient | None = None,
     event_store: EventStore | None = None,
     form_configs: Mapping[str, FormConfig] | None = None,
-    default_form_config: FormConfig | None = DEFAULT_FORM_CONFIG,
 ) -> FastAPI:
     """Create and configure the FastAPI application."""
     cfg = settings or load_settings()
@@ -102,7 +103,6 @@ def create_app(
             "hubspot_access_token": bool(cfg.hubspot_access_token),
             "tally_signing_secret": bool(cfg.tally_signing_secret)
             or not cfg.tally_require_signature,
-            "form_configs": bool(configs) or default_form_config is not None,
             "event_store": store.is_ready(),
         }
         failed = [name for name, ok in checks.items() if not ok]
@@ -147,15 +147,7 @@ def create_app(
             raise HTTPException(400, "Unsupported event type")
 
         form_id = payload.data.formId
-        form_config = get_form_config(form_id, configs) or default_form_config
-        if form_config is None:
-            _log(
-                logging.WARNING,
-                "Rejected Tally webhook for unregistered form",
-                event_id=payload.eventId,
-                form_id=form_id,
-            )
-            raise HTTPException(404, "Unknown form configuration")
+        form_config = get_form_config(form_id, configs) or GENERIC_TEMPLATE
 
         submission_id = payload.data.submissionId or payload.data.responseId
         mapped = map_tally_fields_to_hubspot(payload.data.fields, form_config.field_mapping)

@@ -60,8 +60,8 @@ def test_concurrent_claims_allow_only_one_processor(tmp_path: Path) -> None:
     assert states.count("in_progress") == 7
 
 
-def test_in_memory_store_is_ready() -> None:
-    store = EventStore(":memory:")
+def test_store_reports_ready(tmp_path: Path) -> None:
+    store = EventStore(str(tmp_path / "events.db"))
 
     assert store.is_ready()
     assert store.claim_event("evt_1").state == "claimed"

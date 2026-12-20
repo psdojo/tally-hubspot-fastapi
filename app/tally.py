@@ -1,18 +1,22 @@
-"""Tally webhook payloads, field mapping, and form template registry."""
+"""Tally webhook payloads, field mapping, and value normalization."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
-from types import MappingProxyType
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class TallyField(BaseModel):
-    """A single field entry inside a Tally `FORM_RESPONSE` payload."""
+    """A single field entry inside a Tally `FORM_RESPONSE` payload.
+
+    Unknown Tally keys (for example matrix rows/columns) are preserved in
+    `model_extra` so no submission data is lost during validation.
+    """
+
+    model_config = ConfigDict(extra="allow")
 
     key: str | None = None
     label: str | None = None
@@ -23,6 +27,8 @@ class TallyField(BaseModel):
 
 class TallyFormData(BaseModel):
     """The `data` object inside a Tally `FORM_RESPONSE` webhook payload."""
+
+    model_config = ConfigDict(extra="allow")
 
     responseId: str | None = None
     submissionId: str | None = None
@@ -35,6 +41,8 @@ class TallyFormData(BaseModel):
 
 class TallyWebhookPayload(BaseModel):
     """Validated Tally webhook envelope."""
+
+    model_config = ConfigDict(extra="allow")
 
     eventId: str
     eventType: str
@@ -139,121 +147,3 @@ def map_tally_fields_to_hubspot(
 
     return properties
 
-
-LEAD_GEN_FIELD_MAPPING: dict[str, str] = {
-    "first name": "firstname",
-    "last name": "lastname",
-    "email": "email",
-    "company": "company",
-    "phone": "phone",
-    "message": "message",
-}
-
-
-@dataclass(frozen=True)
-class FormConfig:
-    """Integration configuration for a single registered Tally form.
-
-    `field_mapping` maps Tally field keys or labels (case-insensitive) to
-    HubSpot contact property names. `required_fields` contains HubSpot
-    property names that must be present after mapping. Email is always
-    required because HubSpot contact upserts are matched by email.
-    `static_properties` are always sent to HubSpot, with mapped form values
-    taking precedence over them.
-    """
-
-    name: str
-    field_mapping: Mapping[str, str]
-    required_fields: tuple[str, ...] = ("email",)
-    static_properties: Mapping[str, str] = MappingProxyType({})
-
-    def __post_init__(self) -> None:
-        name = self.name.strip()
-        if not name:
-            raise ValueError("FormConfig.name must not be empty")
-
-        if not self.field_mapping:
-            raise ValueError(f"FormConfig({name!r}) must define a field_mapping")
-
-        if not all(
-            isinstance(key, str) and isinstance(value, str)
-            for key, value in self.field_mapping.items()
-        ):
-            raise ValueError(
-                f"FormConfig({name!r}) field_mapping must map strings to strings"
-            )
-
-        normalized_mapping = {
-            key.strip().lower(): value.strip()
-            for key, value in self.field_mapping.items()
-            if key.strip() and value.strip()
-        }
-        if not normalized_mapping:
-            raise ValueError(f"FormConfig({name!r}) maps no valid Tally fields")
-
-        required_fields = tuple(
-            dict.fromkeys(
-                field.strip() for field in self.required_fields if field.strip()
-            )
-        )
-        if "email" not in required_fields:
-            required_fields = ("email", *required_fields)
-
-        unmapped = [
-            field
-            for field in required_fields
-            if field not in normalized_mapping.values()
-        ]
-        if unmapped:
-            raise ValueError(
-                f"FormConfig({name!r}) requires HubSpot properties that are not mapped: "
-                f"{', '.join(unmapped)}"
-            )
-
-        if not all(
-            isinstance(key, str) and isinstance(value, str)
-            for key, value in self.static_properties.items()
-        ):
-            raise ValueError(
-                f"FormConfig({name!r}) static_properties must map strings to strings"
-            )
-
-        normalized_static = {
-            key.strip(): value.strip()
-            for key, value in self.static_properties.items()
-            if key.strip() and value.strip()
-        }
-
-        object.__setattr__(self, "name", name)
-        object.__setattr__(self, "field_mapping", MappingProxyType(normalized_mapping))
-        object.__setattr__(self, "required_fields", required_fields)
-        object.__setattr__(
-            self, "static_properties", MappingProxyType(normalized_static)
-        )
-
-
-# Active Lead Generation template: inbound sales qualification.
-LEAD_GEN_TEMPLATE = FormConfig(
-    name="Lead Generation",
-    field_mapping=LEAD_GEN_FIELD_MAPPING,
-    required_fields=("email",),
-    static_properties={"lifecyclestage": "lead"},
-)
-
-# Applied when a webhook's formId has no explicit FormConfig entry.
-DEFAULT_FORM_CONFIG = LEAD_GEN_TEMPLATE
-
-# Optional explicit per-form registry for future templates. Leave empty to use
-# the default Lead Generation template for every form.
-FORM_CONFIGS: dict[str, FormConfig] = {}
-
-
-def get_form_config(
-    form_id: str | None,
-    configs: Mapping[str, FormConfig] | None = None,
-) -> FormConfig | None:
-    """Look up a registered form configuration by Tally `formId`."""
-    if not form_id or not form_id.strip():
-        return None
-    registry = FORM_CONFIGS if configs is None else configs
-    return registry.get(form_id.strip())
