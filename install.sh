@@ -81,24 +81,15 @@ if [[ -n "$LOCAL_ROOT" ]]; then
 	INSTALL_DIR="${INSTALL_DIR:-$LOCAL_ROOT}"
 	cd "$INSTALL_DIR"
 else
-	command -v git >/dev/null 2>&1 || install_git
 	INSTALL_DIR="${INSTALL_DIR:-/opt/tally-hubspot}"
-	as_root mkdir -p "$(dirname "$INSTALL_DIR")"
-	if [[ -d "$INSTALL_DIR/.git" ]]; then
-		printf "Updating application in %s...\n" "$INSTALL_DIR"
-		as_root git -C "$INSTALL_DIR" fetch --depth 1 origin "$REPO_REF"
-		as_root git -C "$INSTALL_DIR" reset --hard FETCH_HEAD
-	elif [[ -f "$INSTALL_DIR/app/main.py" && -f "$INSTALL_DIR/compose.yml" ]]; then
-		# Adopt an install created by the old tarball-based installer.
-		printf "Converting existing install in %s to a git checkout...\n" "$INSTALL_DIR"
-		as_root git -C "$INSTALL_DIR" init -q
-		as_root git -C "$INSTALL_DIR" remote add origin "$REPO_URL" 2>/dev/null ||
-			as_root git -C "$INSTALL_DIR" remote set-url origin "$REPO_URL"
-		as_root git -C "$INSTALL_DIR" fetch --depth 1 origin "$REPO_REF"
-		as_root git -C "$INSTALL_DIR" checkout -q -B "$REPO_REF" FETCH_HEAD
-	elif [[ -d "$INSTALL_DIR" && -n "$(ls -A "$INSTALL_DIR" 2>/dev/null || true)" ]]; then
-		fail "$INSTALL_DIR exists and is not a git checkout. Move it or set INSTALL_DIR."
+	if [[ -f "$INSTALL_DIR/app/main.py" && -f "$INSTALL_DIR/compose.yml" ]]; then
+		printf "Using existing application in %s...\n" "$INSTALL_DIR"
 	else
+		command -v git >/dev/null 2>&1 || install_git
+		as_root mkdir -p "$(dirname "$INSTALL_DIR")"
+		if [[ -d "$INSTALL_DIR" && -n "$(ls -A "$INSTALL_DIR" 2>/dev/null || true)" ]]; then
+			fail "$INSTALL_DIR exists and is not a valid installation. Move it or set INSTALL_DIR."
+		fi
 		printf "Cloning application into %s...\n" "$INSTALL_DIR"
 		as_root git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$INSTALL_DIR"
 	fi
@@ -218,4 +209,3 @@ if [[ "$READY" != true ]]; then
 fi
 
 printf "\nReady. Tally webhook URL:\n\n  https://%s/webhooks/tally\n\n" "$DOMAIN"
-printf "To update later, rerun this installer.\n\n"
