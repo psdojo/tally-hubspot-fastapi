@@ -33,9 +33,9 @@ services:
       tally-hubspot:
         condition: service_healthy
 
-  # Cloudflare quick tunnel for temporary local testing (profile: local)
+  # Cloudflare quick tunnel for temporary local testing (profile: development)
   cloudflared-quick:
-    profiles: ["local"]
+    profiles: ["development"]
     image: cloudflare/cloudflared:latest
     container_name: tally-hubspot-quicktunnel
     restart: unless-stopped
