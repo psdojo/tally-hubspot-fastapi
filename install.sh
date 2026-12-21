@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # One-line VPS installer:
-#   curl -fsSL https://raw.githubusercontent.com/psdojo/tally-hubspot-fastapi/main/scripts/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/psdojo/tally-hubspot-fastapi/main/install.sh | sudo bash
 #
 # Environment overrides for non-interactive installs:
 #   DOMAIN, HUBSPOT_ACCESS_TOKEN, TALLY_SIGNING_SECRET
-# Optional: INSTALL_DIR (default /opt/tally-hubspot), REPO_SLUG, REPO_REF
+# Optional: INSTALL_DIR (default /opt/tally-hubspot), REPO_SLUG, REPO_REF, REPO_URL
 set -euo pipefail
 
 REPO_SLUG="${REPO_SLUG:-psdojo/tally-hubspot-fastapi}"
 REPO_REF="${REPO_REF:-main}"
-REPO_TARBALL_URL="${REPO_TARBALL_URL:-https://github.com/${REPO_SLUG}/archive/refs/heads/${REPO_REF}.tar.gz}"
+REPO_URL="${REPO_URL:-https://github.com/${REPO_SLUG}.git}"
 
 fail() {
 	printf "ERROR: %s\n" "$*" >&2
@@ -42,47 +42,66 @@ env_value() {
 	as_root cat "$source" | sed -n "s/^${key}=//p" | tail -n 1 | tr -d '\r'
 }
 
+install_git() {
+	printf "Installing git...\n"
+	if command -v apt-get >/dev/null 2>&1; then
+		as_root apt-get update -qq
+		as_root apt-get install -y git
+	elif command -v dnf >/dev/null 2>&1; then
+		as_root dnf install -y git
+	elif command -v yum >/dev/null 2>&1; then
+		as_root yum install -y git
+	elif command -v apk >/dev/null 2>&1; then
+		as_root apk add --no-cache git
+	else
+		fail "git is required. Install git and rerun."
+	fi
+}
+
 command -v curl >/dev/null 2>&1 || fail "curl is not installed"
 
 printf "=== Tally -> HubSpot Setup ===\n\n"
 printf "Prerequisite: your domain's DNS A record points to this server, and ports 80/443 are open.\n\n"
 
-# When piped from curl, download the repo into INSTALL_DIR. When run from a
+# When piped from curl, clone the repo into INSTALL_DIR. When run from a
 # cloned checkout, use the checkout directly.
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
 LOCAL_ROOT=""
 if [[ -n "$SCRIPT_PATH" && -f "$SCRIPT_PATH" ]]; then
 	SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
-	CANDIDATE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-	if [[ -f "$CANDIDATE_ROOT/app/main.py" && -f "$CANDIDATE_ROOT/compose.yml" ]]; then
-		LOCAL_ROOT="$CANDIDATE_ROOT"
-	fi
+	for candidate in "$SCRIPT_DIR" "$SCRIPT_DIR/.."; do
+		if [[ -f "$candidate/app/main.py" && -f "$candidate/compose.yml" ]]; then
+			LOCAL_ROOT="$(cd "$candidate" && pwd)"
+			break
+		fi
+	done
 fi
-
-TMP_DIR=""
-cleanup() {
-	if [[ -n "$TMP_DIR" ]]; then
-		rm -rf "$TMP_DIR"
-	fi
-}
-trap cleanup EXIT
 
 if [[ -n "$LOCAL_ROOT" ]]; then
 	INSTALL_DIR="${INSTALL_DIR:-$LOCAL_ROOT}"
 	cd "$INSTALL_DIR"
 else
-	command -v tar >/dev/null 2>&1 || fail "tar is not installed"
+	command -v git >/dev/null 2>&1 || install_git
 	INSTALL_DIR="${INSTALL_DIR:-/opt/tally-hubspot}"
-	TMP_DIR="$(mktemp -d)"
-	printf "Downloading application from %s...\n" "$REPO_TARBALL_URL"
-	curl -fsSL "$REPO_TARBALL_URL" -o "$TMP_DIR/repo.tar.gz" ||
-		fail "Could not download repository archive: $REPO_TARBALL_URL"
-	tar -xzf "$TMP_DIR/repo.tar.gz" -C "$TMP_DIR"
-	SOURCE_DIR="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d -print -quit)"
-	[[ -n "$SOURCE_DIR" && -f "$SOURCE_DIR/app/main.py" ]] ||
-		fail "Downloaded archive does not contain the application"
-	as_root mkdir -p "$INSTALL_DIR"
-	as_root cp -a "$SOURCE_DIR/." "$INSTALL_DIR/"
+	as_root mkdir -p "$(dirname "$INSTALL_DIR")"
+	if [[ -d "$INSTALL_DIR/.git" ]]; then
+		printf "Updating application in %s...\n" "$INSTALL_DIR"
+		as_root git -C "$INSTALL_DIR" fetch --depth 1 origin "$REPO_REF"
+		as_root git -C "$INSTALL_DIR" reset --hard FETCH_HEAD
+	elif [[ -f "$INSTALL_DIR/app/main.py" && -f "$INSTALL_DIR/compose.yml" ]]; then
+		# Adopt an install created by the old tarball-based installer.
+		printf "Converting existing install in %s to a git checkout...\n" "$INSTALL_DIR"
+		as_root git -C "$INSTALL_DIR" init -q
+		as_root git -C "$INSTALL_DIR" remote add origin "$REPO_URL" 2>/dev/null ||
+			as_root git -C "$INSTALL_DIR" remote set-url origin "$REPO_URL"
+		as_root git -C "$INSTALL_DIR" fetch --depth 1 origin "$REPO_REF"
+		as_root git -C "$INSTALL_DIR" checkout -q -B "$REPO_REF" FETCH_HEAD
+	elif [[ -d "$INSTALL_DIR" && -n "$(ls -A "$INSTALL_DIR" 2>/dev/null || true)" ]]; then
+		fail "$INSTALL_DIR exists and is not a git checkout. Move it or set INSTALL_DIR."
+	else
+		printf "Cloning application into %s...\n" "$INSTALL_DIR"
+		as_root git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$INSTALL_DIR"
+	fi
 	cd "$INSTALL_DIR"
 fi
 
@@ -199,3 +218,4 @@ if [[ "$READY" != true ]]; then
 fi
 
 printf "\nReady. Tally webhook URL:\n\n  https://%s/webhooks/tally\n\n" "$DOMAIN"
+printf "To update later, rerun this installer.\n\n"
