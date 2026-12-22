@@ -15,6 +15,11 @@ Self-hostable **Tally.so to HubSpot** integration built with Python and FastAPI.
 - Deduplicates repeated webhook deliveries and records failed attempts for inspection.
 
 
+## Demo
+
+https://github.com/user-attachments/assets/ff4252e3-0f8b-43d6-89e1-4b5418d85ac7
+
+
 ## How to setup
 
 ```Shell
