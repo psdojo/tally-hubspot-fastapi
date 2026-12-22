@@ -1,15 +1,11 @@
-"""Generic helpers: settings, HMAC signature verification, JSON logging."""
+"""Generic helpers: settings and HMAC signature verification."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
-import json
-import logging
 import os
-import time
-from typing import Any
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, field_validator
@@ -74,21 +70,3 @@ def verify_signature(
     expected = compute_signature(raw_body, signing_secret)
     if not hmac.compare_digest(signature_header.strip(), expected):
         raise SignatureError("Invalid signature header")
-
-
-class JsonFormatter(logging.Formatter):
-    """Minimal structured JSON log formatter."""
-
-    converter = time.gmtime
-
-    def format(self, record: logging.LogRecord) -> str:
-        log_entry: dict[str, Any] = {
-            "timestamp": self.formatTime(record, "%Y-%m-%dT%H:%M:%SZ"),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": record.getMessage(),
-        }
-        extra_fields = getattr(record, "extra_fields", None)
-        if isinstance(extra_fields, dict):
-            log_entry.update(extra_fields)
-        return json.dumps(log_entry)

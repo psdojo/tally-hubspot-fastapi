@@ -23,7 +23,7 @@ from app.templates import (
     FormConfig,
     get_form_config,
 )
-from app.utils import JsonFormatter, Settings, SignatureError, load_settings, verify_signature
+from app.utils import Settings, SignatureError, load_settings, verify_signature
 
 
 def _configure_logging(level: str) -> logging.Logger:
@@ -31,7 +31,7 @@ def _configure_logging(level: str) -> logging.Logger:
     logger.setLevel(getattr(logging, level.upper(), logging.INFO))
     if not logger.handlers:
         handler = logging.StreamHandler()
-        handler.setFormatter(JsonFormatter())
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         logger.addHandler(handler)
     logger.propagate = False
     return logger
@@ -67,23 +67,19 @@ def create_app(
             access_token=cfg.hubspot_access_token,
         )
 
-    def _log(level: int, message: str, **fields: Any) -> None:
-        logger.log(level, message, extra={"extra_fields": fields})
-
     def _raise_hubspot_failure(exc: HubSpotError, event_id: str) -> NoReturn:
         store.mark_failed(event_id, str(exc))
         if isinstance(exc, HubSpotRateLimitError):
-            level, status_code, detail = logging.WARNING, 503, "HubSpot rate limit exceeded"
+            log, status_code, detail = logger.warning, 503, "HubSpot rate limit exceeded"
         elif isinstance(exc, HubSpotAuthError):
-            level, status_code, detail = logging.ERROR, 502, "HubSpot authentication error"
+            log, status_code, detail = logger.error, 502, "HubSpot authentication error"
         else:
-            level, status_code, detail = logging.ERROR, 502, "HubSpot upstream error"
+            log, status_code, detail = logger.error, 502, "HubSpot upstream error"
 
-        _log(
-            level,
-            "HubSpot contact upsert failed",
-            event_id=event_id,
-            status_code=exc.status_code,
+        log(
+            "HubSpot contact upsert failed event_id=%s status_code=%s",
+            event_id,
+            exc.status_code,
         )
         raise HTTPException(status_code, detail) from exc
 
@@ -110,10 +106,7 @@ def create_app(
         raw_body = await request.body()
 
         if not cfg.tally_signing_secret:
-            _log(
-                logging.ERROR,
-                "Tally signing secret missing",
-            )
+            logger.error("Tally signing secret missing")
             raise HTTPException(500, "Webhook signature verification is not configured")
         try:
             verify_signature(
@@ -122,21 +115,20 @@ def create_app(
                 cfg.tally_signing_secret,
             )
         except SignatureError as exc:
-            _log(logging.WARNING, "Rejected Tally webhook signature", reason=str(exc))
+            logger.warning("Rejected Tally webhook signature: %s", exc)
             raise HTTPException(401, "Invalid webhook signature") from exc
 
         try:
             payload = TallyWebhookPayload.model_validate_json(raw_body)
         except (ValidationError, ValueError) as exc:
-            _log(logging.WARNING, "Rejected malformed Tally webhook payload")
+            logger.warning("Rejected malformed Tally webhook payload")
             raise HTTPException(400, "Malformed webhook payload") from exc
 
         if payload.eventType != "FORM_RESPONSE":
-            _log(
-                logging.INFO,
-                "Ignored unsupported Tally event type",
-                event_id=payload.eventId,
-                event_type=payload.eventType,
+            logger.info(
+                "Ignored unsupported Tally event type event_id=%s event_type=%s",
+                payload.eventId,
+                payload.eventType,
             )
             raise HTTPException(400, "Unsupported event type")
 
@@ -153,13 +145,13 @@ def create_app(
                 if missing_field == "email"
                 else f"Missing required field: {missing_field}"
             )
-            _log(
-                logging.WARNING,
-                "Rejected Tally submission missing required field",
-                event_id=payload.eventId,
-                submission_id=submission_id,
-                form_id=form_id,
-                missing_field=missing_field,
+            logger.warning(
+                "Rejected Tally submission missing required field "
+                "event_id=%s submission_id=%s form_id=%s missing_field=%s",
+                payload.eventId,
+                submission_id,
+                form_id,
+                missing_field,
             )
             raise HTTPException(400, detail)
 
@@ -167,12 +159,12 @@ def create_app(
 
         claim = store.claim_event(payload.eventId, submission_id)
         if claim.state == "duplicate_completed":
-            _log(
-                logging.INFO,
-                "Ignored duplicate Tally webhook event",
-                event_id=payload.eventId,
-                submission_id=submission_id,
-                hubspot_contact_id=claim.hubspot_contact_id,
+            logger.info(
+                "Ignored duplicate Tally webhook event "
+                "event_id=%s submission_id=%s hubspot_contact_id=%s",
+                payload.eventId,
+                submission_id,
+                claim.hubspot_contact_id,
             )
             return {
                 "received": True,
@@ -193,26 +185,26 @@ def create_app(
         except TimeoutError as exc:
             message = f"HubSpot upsert timed out after {cfg.webhook_timeout_seconds:g}s"
             store.mark_failed(payload.eventId, message)
-            _log(
-                logging.ERROR,
-                "HubSpot contact upsert timed out",
-                event_id=payload.eventId,
-                timeout_seconds=cfg.webhook_timeout_seconds,
+            logger.error(
+                "HubSpot contact upsert timed out event_id=%s timeout_seconds=%s",
+                payload.eventId,
+                cfg.webhook_timeout_seconds,
             )
             raise HTTPException(504, "HubSpot request timed out") from exc
         except HubSpotError as exc:
             _raise_hubspot_failure(exc, payload.eventId)
 
         store.mark_completed(payload.eventId, result["action"], result["id"])
-        _log(
-            logging.INFO,
-            "Synced Tally submission to HubSpot",
-            event_id=payload.eventId,
-            submission_id=submission_id,
-            form_id=form_id,
-            form_name=form_config.name,
-            hubspot_action=result["action"],
-            hubspot_contact_id=result["id"],
+        logger.info(
+            "Synced Tally submission to HubSpot "
+            "event_id=%s submission_id=%s form_id=%s form_name=%s "
+            "hubspot_action=%s hubspot_contact_id=%s",
+            payload.eventId,
+            submission_id,
+            form_id,
+            form_config.name,
+            result["action"],
+            result["id"],
         )
 
         return {
