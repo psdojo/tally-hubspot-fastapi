@@ -83,7 +83,9 @@ if [[ -n "$LOCAL_ROOT" ]]; then
 else
 	INSTALL_DIR="${INSTALL_DIR:-/opt/tally-hubspot}"
 	if [[ -f "$INSTALL_DIR/app/main.py" && -f "$INSTALL_DIR/compose.yml" ]]; then
-		printf "Using existing application in %s...\n" "$INSTALL_DIR"
+		if [[ -d "$INSTALL_DIR/.git" ]]; then
+			as_root git -C "$INSTALL_DIR" pull --ff-only --quiet
+		fi
 	else
 		command -v git >/dev/null 2>&1 || install_git
 		as_root mkdir -p "$(dirname "$INSTALL_DIR")"
