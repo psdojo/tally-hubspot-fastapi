@@ -26,17 +26,6 @@ from app.templates import (
 from app.utils import Settings, SignatureError, load_settings, verify_signature
 
 
-def _configure_logging(level: str) -> logging.Logger:
-    logger = logging.getLogger("tally_hubspot")
-    logger.setLevel(getattr(logging, level.upper(), logging.INFO))
-    if not logger.handlers:
-        handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-        logger.addHandler(handler)
-    logger.propagate = False
-    return logger
-
-
 def _missing_required_field(contact: dict[str, str], form_config: FormConfig) -> str | None:
     """Return the first required HubSpot property missing from the mapped contact."""
     for field in form_config.required_fields:
@@ -54,7 +43,11 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the FastAPI application."""
     cfg = settings or load_settings()
-    logger = _configure_logging(cfg.log_level)
+    logging.basicConfig(
+        level=cfg.log_level,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    logger = logging.getLogger("tally_hubspot")
     store = event_store or EventStore(cfg.database_path)
     configs = dict(FORM_CONFIGS if form_configs is None else form_configs)
 
