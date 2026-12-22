@@ -98,23 +98,20 @@ def _build_test_client(
     *,
     settings: Settings | None = None,
     form_configs: dict[str, FormConfig] | None = None,
+    max_retries: int = 1,
 ) -> tuple[TestClient, EventStore]:
     settings = settings or Settings(
         hubspot_access_token="test-token",
         tally_signing_secret=SIGNING_SECRET,
-        tally_require_signature=True,
         database_path=str(tmp_path / "events.db"),
-        hubspot_timeout_seconds=1.0,
-        hubspot_max_retries=1,
-        hubspot_retry_base_delay=0.01,
         webhook_timeout_seconds=1.0,
     )
     store = EventStore(settings.database_path)
     hubspot = HubSpotClient(
         access_token=settings.hubspot_access_token,
-        timeout_seconds=settings.hubspot_timeout_seconds,
-        max_retries=settings.hubspot_max_retries,
-        retry_base_delay=settings.hubspot_retry_base_delay,
+        timeout_seconds=1.0,
+        max_retries=max_retries,
+        retry_base_delay=0.01,
         transport=httpx.MockTransport(handler),
     )
     app = create_app(
@@ -279,7 +276,6 @@ def test_ready_reports_missing_configuration(tmp_path: Path) -> None:
     missing_secret = Settings(
         hubspot_access_token="test-token",
         tally_signing_secret="",
-        tally_require_signature=True,
         database_path=str(tmp_path / "missing-secret.db"),
     )
     app = create_app(
@@ -492,17 +488,7 @@ def test_failed_event_can_be_retried_by_tally(tmp_path: Path) -> None:
             return httpx.Response(500, json={"message": "Temporary failure"})
         return httpx.Response(201, json={"id": "9001"})
 
-    settings = Settings(
-        hubspot_access_token="test-token",
-        tally_signing_secret=SIGNING_SECRET,
-        tally_require_signature=True,
-        database_path=str(tmp_path / "events.db"),
-        hubspot_timeout_seconds=1.0,
-        hubspot_max_retries=0,
-        hubspot_retry_base_delay=0.01,
-        webhook_timeout_seconds=1.0,
-    )
-    client, store = _build_test_client(tmp_path, handler, settings=settings)
+    client, store = _build_test_client(tmp_path, handler, max_retries=0)
     payload = _sample_payload(event_id="evt_retry")
 
     first = _signed_post(client, payload)
@@ -524,11 +510,7 @@ def test_hubspot_timeout_returns_504_and_persists_failure(tmp_path: Path) -> Non
     settings = Settings(
         hubspot_access_token="test-token",
         tally_signing_secret=SIGNING_SECRET,
-        tally_require_signature=True,
         database_path=str(tmp_path / "events.db"),
-        hubspot_timeout_seconds=1.0,
-        hubspot_max_retries=1,
-        hubspot_retry_base_delay=0.01,
         webhook_timeout_seconds=0.05,
     )
     client, store = _build_test_client(tmp_path, handler, settings=settings)

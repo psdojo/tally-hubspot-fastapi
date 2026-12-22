@@ -65,10 +65,6 @@ def create_app(
             return hubspot_client
         return HubSpotClient(
             access_token=cfg.hubspot_access_token,
-            base_url=cfg.hubspot_base_url,
-            timeout_seconds=cfg.hubspot_timeout_seconds,
-            max_retries=cfg.hubspot_max_retries,
-            retry_base_delay=cfg.hubspot_retry_base_delay,
         )
 
     def _log(level: int, message: str, **fields: Any) -> None:
@@ -98,11 +94,10 @@ def create_app(
 
     @app.get("/ready")
     def ready() -> dict[str, str]:
-        """Readiness probe: credentials, form registry, and SQLite are usable."""
+        """Readiness probe: credentials and SQLite are usable."""
         checks = {
             "hubspot_access_token": bool(cfg.hubspot_access_token),
-            "tally_signing_secret": bool(cfg.tally_signing_secret)
-            or not cfg.tally_require_signature,
+            "tally_signing_secret": bool(cfg.tally_signing_secret),
             "event_store": store.is_ready(),
         }
         failed = [name for name, ok in checks.items() if not ok]
@@ -114,22 +109,21 @@ def create_app(
     async def receive_tally_webhook(request: Request) -> dict[str, Any]:
         raw_body = await request.body()
 
-        if cfg.tally_require_signature:
-            if not cfg.tally_signing_secret:
-                _log(
-                    logging.ERROR,
-                    "Tally signing secret missing while signature check is enabled",
-                )
-                raise HTTPException(500, "Webhook signature verification is not configured")
-            try:
-                verify_signature(
-                    raw_body,
-                    request.headers.get("tally-signature"),
-                    cfg.tally_signing_secret,
-                )
-            except SignatureError as exc:
-                _log(logging.WARNING, "Rejected Tally webhook signature", reason=str(exc))
-                raise HTTPException(401, "Invalid webhook signature") from exc
+        if not cfg.tally_signing_secret:
+            _log(
+                logging.ERROR,
+                "Tally signing secret missing",
+            )
+            raise HTTPException(500, "Webhook signature verification is not configured")
+        try:
+            verify_signature(
+                raw_body,
+                request.headers.get("tally-signature"),
+                cfg.tally_signing_secret,
+            )
+        except SignatureError as exc:
+            _log(logging.WARNING, "Rejected Tally webhook signature", reason=str(exc))
+            raise HTTPException(401, "Invalid webhook signature") from exc
 
         try:
             payload = TallyWebhookPayload.model_validate_json(raw_body)

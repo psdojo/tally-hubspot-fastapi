@@ -127,17 +127,14 @@ def map_tally_fields_to_hubspot(
 
     Matches each field's `key` or `label` (case-insensitive) against `field_mapping`.
     """
-    normalized_mapping = {
-        k.strip().lower(): v.strip() for k, v in field_mapping.items()
-    }
     properties: dict[str, str] = {}
 
     for field in fields:
         target_property: str | None = None
         if field.key:
-            target_property = normalized_mapping.get(field.key.strip().lower())
+            target_property = field_mapping.get(field.key.strip().lower())
         if not target_property and field.label:
-            target_property = normalized_mapping.get(field.label.strip().lower())
+            target_property = field_mapping.get(field.label.strip().lower())
         if not target_property:
             continue
 
