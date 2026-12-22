@@ -133,11 +133,7 @@ def create_app(
 
         missing_field = _missing_required_field(mapped, form_config)
         if missing_field is not None:
-            detail = (
-                "Email is required"
-                if missing_field == "email"
-                else f"Missing required field: {missing_field}"
-            )
+            detail = f"Missing required field: {missing_field}"
             logger.warning(
                 "Rejected Tally submission missing required field "
                 "event_id=%s submission_id=%s form_id=%s missing_field=%s",

@@ -441,7 +441,7 @@ def test_missing_email_returns_400(tmp_path: Path) -> None:
     client, _ = _build_test_client(tmp_path, _success_handler)
     resp = _signed_post(client, _sample_payload(email=None))
     assert resp.status_code == 400
-    assert resp.json()["detail"] == "Email is required"
+    assert resp.json()["detail"] == "Missing required field: email"
 
 
 def test_hubspot_failures_are_persisted_for_inspection(tmp_path: Path) -> None:
