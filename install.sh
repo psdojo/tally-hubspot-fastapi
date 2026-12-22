@@ -191,7 +191,8 @@ ${DOMAIN} {
 }
 EOF
 
-as_root docker compose --profile production up -d --build
+IMAGE_TAG="$(git -C "$INSTALL_DIR" rev-parse --short HEAD 2>/dev/null || echo latest)"
+as_root env COMMIT_SHA="$IMAGE_TAG" docker compose --profile production up -d --build
 
 printf "Waiting for service"
 READY=false

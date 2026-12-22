@@ -1,6 +1,7 @@
 services:
   tally-hubspot:
     build: .
+    image: tally-hubspot-integration:${COMMIT_SHA:-latest}
     container_name: tally-hubspot-integration
     env_file:
       - .env
