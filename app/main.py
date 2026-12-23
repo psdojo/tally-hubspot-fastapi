@@ -18,9 +18,9 @@ from app.tally import (
     map_tally_fields_to_hubspot,
 )
 from app.templates import (
-    FORM_CONFIGS,
     GENERIC_TEMPLATE,
     FormConfig,
+    build_form_configs,
     get_form_config,
 )
 from app.utils import Settings, SignatureError, load_settings, verify_signature
@@ -49,7 +49,11 @@ def create_app(
     )
     logger = logging.getLogger("tally_hubspot")
     store = event_store or EventStore(cfg.database_path)
-    configs = dict(FORM_CONFIGS if form_configs is None else form_configs)
+    configs = (
+        dict(form_configs)
+        if form_configs is not None
+        else build_form_configs(cfg.lead_gen_form_id)
+    )
 
     app = FastAPI(title="Tally to HubSpot Integration", version="1.0.0")
 

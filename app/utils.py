@@ -16,6 +16,7 @@ class Settings(BaseModel):
 
     hubspot_access_token: str = ""
     tally_signing_secret: str = ""
+    lead_gen_form_id: str = "RW4NkK"
     database_path: str = "data/events.db"
     webhook_timeout_seconds: float = 8.0
     log_level: str = "INFO"
@@ -36,6 +37,7 @@ def load_settings(*, load_env_file: bool = True) -> Settings:
     return Settings(
         hubspot_access_token=os.getenv("HUBSPOT_ACCESS_TOKEN", "").strip(),
         tally_signing_secret=os.getenv("TALLY_SIGNING_SECRET", "").strip(),
+        lead_gen_form_id=os.getenv("LEAD_GEN_FORM_ID", "RW4NkK").strip(),
         database_path=os.getenv("DATABASE_PATH", "data/events.db").strip() or "data/events.db",
         webhook_timeout_seconds=float(os.getenv("WEBHOOK_TIMEOUT_SECONDS", "8.0")),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",

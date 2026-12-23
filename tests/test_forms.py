@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 
 from app.templates import (
-    FORM_CONFIGS,
     GENERIC_TEMPLATE,
     LEAD_GEN_TEMPLATE,
     FormConfig,
+    build_form_configs,
     get_form_config,
 )
 
@@ -61,11 +61,15 @@ def test_get_form_config_handles_unknown_missing_and_whitespace() -> None:
     assert get_form_config("   ", registry) is None
 
 
-def test_hardcoded_registry_maps_lead_gen_form_id() -> None:
-    assert FORM_CONFIGS == {"RW4NkK": LEAD_GEN_TEMPLATE}
-    assert get_form_config("RW4NkK", FORM_CONFIGS) is LEAD_GEN_TEMPLATE
-    assert get_form_config("  RW4NkK  ", FORM_CONFIGS) is LEAD_GEN_TEMPLATE
-    assert get_form_config("unknown", FORM_CONFIGS) is None
+def test_registry_uses_configured_lead_gen_form_id() -> None:
+    registry = build_form_configs("  CopiedForm123  ")
+
+    assert registry == {"CopiedForm123": LEAD_GEN_TEMPLATE}
+    assert get_form_config("CopiedForm123", registry) is LEAD_GEN_TEMPLATE
+    assert get_form_config("  CopiedForm123  ", registry) is LEAD_GEN_TEMPLATE
+    assert get_form_config("RW4NkK", registry) is None
+    assert build_form_configs("") == {}
+    assert build_form_configs(None) == {}
 
     assert GENERIC_TEMPLATE.name == "Generic"
     assert GENERIC_TEMPLATE.required_fields == ("email",)

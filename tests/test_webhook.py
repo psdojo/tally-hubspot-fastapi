@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from app.hubspot import HubSpotClient
 from app.main import create_app
 from app.storage import EventStore
-from app.templates import FORM_CONFIGS, FormConfig
+from app.templates import FormConfig
 from app.utils import Settings, compute_signature
 
 SIGNING_SECRET = "super-secret-tally-key"
@@ -98,6 +98,7 @@ def _build_test_client(
     *,
     settings: Settings | None = None,
     form_configs: dict[str, FormConfig] | None = None,
+    use_configured_registry: bool = False,
     max_retries: int = 1,
 ) -> tuple[TestClient, EventStore]:
     settings = settings or Settings(
@@ -114,11 +115,16 @@ def _build_test_client(
         retry_base_delay=0.01,
         transport=httpx.MockTransport(handler),
     )
+    config_kwargs = (
+        {}
+        if use_configured_registry
+        else {"form_configs": TEST_FORM_CONFIGS if form_configs is None else form_configs}
+    )
     app = create_app(
         settings=settings,
         hubspot_client=hubspot,
         event_store=store,
-        form_configs=TEST_FORM_CONFIGS if form_configs is None else form_configs,
+        **config_kwargs,
     )
     return TestClient(app), store
 
@@ -145,6 +151,7 @@ def _lead_gen_payload(
     *,
     include_company_size: bool = True,
     include_newsletter: bool = False,
+    form_id: str = "RW4NkK",
 ) -> dict:
     fields = [
         {"key": "q_first", "label": "First name", "type": "INPUT_TEXT", "value": "Grace"},
@@ -198,15 +205,16 @@ def _lead_gen_payload(
         "data": {
             "responseId": f"{event_id}_sub",
             "submissionId": f"{event_id}_sub",
-            "formId": "RW4NkK",
+            "formId": form_id,
             "formName": "Lead generation form",
             "fields": fields,
         },
     }
 
 
-def test_hardcoded_form_id_selects_lead_gen_template(tmp_path: Path) -> None:
+def test_configured_form_id_selects_lead_gen_template(tmp_path: Path) -> None:
     created_properties: list[dict] = []
+    lead_form_id = "CopiedForm123"
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/crm/v3/objects/contacts/search":
@@ -214,14 +222,25 @@ def test_hardcoded_form_id_selects_lead_gen_template(tmp_path: Path) -> None:
         created_properties.append(json.loads(request.content)["properties"])
         return httpx.Response(201, json={"id": "9001"})
 
+    settings = Settings(
+        hubspot_access_token="test-token",
+        tally_signing_secret=SIGNING_SECRET,
+        lead_gen_form_id=lead_form_id,
+        database_path=str(tmp_path / "events.db"),
+        webhook_timeout_seconds=1.0,
+    )
     client, _ = _build_test_client(
         tmp_path,
         handler,
-        form_configs=FORM_CONFIGS,
+        settings=settings,
+        use_configured_registry=True,
     )
 
     assert client.get("/ready").status_code == 200
-    response = _signed_post(client, _lead_gen_payload("evt_lead_gen"))
+    response = _signed_post(
+        client,
+        _lead_gen_payload("evt_lead_gen", form_id=lead_form_id),
+    )
     assert response.status_code == 200
     assert created_properties[-1] == {
         "lifecyclestage": "lead",
@@ -236,7 +255,11 @@ def test_hardcoded_form_id_selects_lead_gen_template(tmp_path: Path) -> None:
     # Optional newsletter checkbox is sent only when checked.
     newsletter = _signed_post(
         client,
-        _lead_gen_payload("evt_lead_newsletter", include_newsletter=True),
+        _lead_gen_payload(
+            "evt_lead_newsletter",
+            include_newsletter=True,
+            form_id=lead_form_id,
+        ),
     )
     assert newsletter.status_code == 200
     assert created_properties[-1]["newsletter_opt_in"] == "Yes"
@@ -244,12 +267,16 @@ def test_hardcoded_form_id_selects_lead_gen_template(tmp_path: Path) -> None:
     # Required mapped fields reject incomplete submissions.
     missing_size = _signed_post(
         client,
-        _lead_gen_payload("evt_lead_missing_size", include_company_size=False),
+        _lead_gen_payload(
+            "evt_lead_missing_size",
+            include_company_size=False,
+            form_id=lead_form_id,
+        ),
     )
     assert missing_size.status_code == 400
     assert missing_size.json()["detail"] == "Missing required field: company_size"
 
-    # Forms without a hardcoded mapping fall back to Generic (no lifecycle stage).
+    # Forms without a configured mapping fall back to Generic (no lifecycle stage).
     fallback = _signed_post(
         client,
         _sample_payload(event_id="evt_scratch_form", form_id="scratch_form"),
