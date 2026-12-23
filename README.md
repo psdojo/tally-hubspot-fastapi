@@ -88,6 +88,10 @@ curl http://localhost:8000/ready    # {"status":"ready"} once credentials and SQ
 docker compose --profile development up -d --build
 ```
 
+## License
+
+MIT License — free to use, modify, distribute, and use commercially. See [LICENSE](LICENSE).
+
 
 
 
